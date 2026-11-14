@@ -81,10 +81,8 @@ impl RouterRequest {
             .map_err(|error| RouterTestError::Request(error.to_string()))?;
         *request.headers_mut() = self.headers;
 
-        let response = router
-            .oneshot(request)
-            .await
-            .map_err(|error| RouterTestError::Router(error.to_string()))?;
+        // An Axum router answers every request; its service error is `Infallible`.
+        let Ok(response) = router.oneshot(request).await;
         let (parts, body) = response.into_parts();
         let bytes =
             to_bytes(body, self.body_limit)
@@ -167,11 +165,10 @@ impl RouterResponse {
     }
 }
 
-/// A request, router, body, content-type, UTF-8, or Hemx wire failure.
+/// A request, body, content-type, UTF-8, or Hemx wire failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RouterTestError {
     Request(String),
-    Router(String),
     Body {
         limit: usize,
         message: String,
@@ -190,10 +187,6 @@ impl fmt::Display for RouterTestError {
             Self::Request(message) => {
                 write!(formatter, "could not build Axum test request: {message}")
             }
-            Self::Router(message) => write!(
-                formatter,
-                "Axum router failed to serve test request: {message}"
-            ),
             Self::Body { limit, message } => write!(
                 formatter,
                 "could not buffer Axum response body within {limit} bytes: {message}"

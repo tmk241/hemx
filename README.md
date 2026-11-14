@@ -175,9 +175,10 @@ Since 0.6.1 (0.7.0 of `hemx-test`):
   `runtime_js_script_src` (use `runtime_js_path`), the raw-ID
   `HandlerRegistry::register*` methods (use `on*` with generated handles),
   `TestProcess::start` (use `TestProcess::builder`), `data-hemx-interval`
-  (use `data-hemx-every`), the `data-slot` spelling (use `data-hemx-slot`), and
-  `x-hemx-partial: true` (the header is `1`), and `data-hemx-nav` (use
-  `data-hemx-boost` on the link itself). Boost now also applies to the marked
+  (use `data-hemx-every`), the `data-slot` spelling (use `data-hemx-slot`),
+  `x-hemx-partial: true` (the header is `1`), `data-hemx-nav` (use
+  `data-hemx-boost` on the link itself), and `hemx_test::axum::RouterTestError::Router`,
+  which an Axum router can never produce. Boost now also applies to the marked
   link or GET form itself; `data-hemx-history` no longer enhances a GET form on
   its own, and boost never enhances a POST form. `SafeHtml` and `Effect` no longer
   implement `Deserialize`. Hemx and Hemplate crates must come from the same

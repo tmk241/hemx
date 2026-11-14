@@ -317,34 +317,67 @@ fn resource_marker_conflicts_report_the_source_and_both_declarations() {
     }
 }
 
-/// The workspace's target and build directories as Cargo reports them, so the
-/// real dependencies are built once and shared with the rest of the test run.
-/// Final libraries land in the target directory, their dependencies in the
-/// build directory, which newer Cargo keeps apart; the test executable's own
-/// path says neither.
-fn workspace_dirs() -> (PathBuf, PathBuf) {
+/// The real `hemx` and `hemplate` libraries, built with the workspace lock, and
+/// every directory holding one of their dependencies, all as Cargo reports
+/// them. Where Cargo places artifacts is not stable across versions, so neither
+/// the test executable's path nor a fixed `deps` directory says where they are.
+///
+/// `hemx-server-wasm-test` depends on exactly what generated application code
+/// needs, `hemx` and `hemplate` with `derive`, so building it builds both
+/// libraries the way an application gets them.
+struct ContractLibraries {
+    hemx: PathBuf,
+    hemplate: PathBuf,
+    dependency_dirs: Vec<PathBuf>,
+}
+
+fn build_contract_libraries() -> ContractLibraries {
     let output = Command::new("cargo")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
         .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
+            "build",
+            "--locked",
             "--offline",
+            "--message-format=json",
+            "-p",
+            "hemx-server-wasm-test",
         ])
         .output()
         .unwrap();
-    assert!(output.status.success(), "cargo metadata failed");
-    let metadata = String::from_utf8(output.stdout).unwrap();
-    let field = |name: &str| {
-        let key = format!("\"{name}\":\"");
-        let start = metadata.find(&key)? + key.len();
-        let end = start + metadata[start..].find('"')?;
-        Some(PathBuf::from(metadata[start..end].replace("\\\\", "\\")))
-    };
-    let target = field("target_directory").expect("cargo metadata names the target directory");
-    let build = field("build_directory").unwrap_or_else(|| target.clone());
-    (target, build)
+    assert!(
+        output.status.success(),
+        "build real contract dependencies failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (mut hemx, mut hemplate, mut dependency_dirs) = (None, None, Vec::new());
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let message: serde_json::Value = serde_json::from_str(line).unwrap();
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        for filename in message["filenames"].as_array().unwrap() {
+            let path = PathBuf::from(filename.as_str().unwrap());
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "rlib")
+            {
+                match message["target"]["name"].as_str() {
+                    Some("hemx") => hemx = Some(path.clone()),
+                    Some("hemplate") => hemplate = Some(path.clone()),
+                    _ => {}
+                }
+            }
+            let dir = path.parent().unwrap().to_owned();
+            if !dependency_dirs.contains(&dir) {
+                dependency_dirs.push(dir);
+            }
+        }
+    }
+    ContractLibraries {
+        hemx: hemx.expect("cargo reports the hemx library"),
+        hemplate: hemplate.expect("cargo reports the hemplate library"),
+        dependency_dirs,
+    }
 }
 
 fn assert_success(output: Output, operation: &str) {
@@ -398,28 +431,7 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
 
     // Build the actual facade and renderer with the workspace lock; no fixture lockfile,
     // installed dependency, guessed rlib hash, or fake effect model is needed.
-    let (target, build) = workspace_dirs();
-    assert_success(
-        Command::new("cargo")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
-            .args([
-                "build",
-                "--locked",
-                "--offline",
-                "-p",
-                "hemx",
-                "-p",
-                "hemplate",
-                "--features",
-                "hemplate/derive",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .output()
-            .unwrap(),
-        "build real contract dependencies",
-    );
-    let debug = target.join("debug");
+    let libraries = build_contract_libraries();
     let compile = |path: &Path, bin: &Path| {
         Command::new("rustc")
             .env("CARGO_MANIFEST_DIR", &base)
@@ -434,14 +446,15 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
                 "generated_contract",
                 "--extern",
             ])
-            .arg(format!("hemx={}", debug.join("libhemx.rlib").display()))
+            .arg(format!("hemx={}", libraries.hemx.display()))
             .arg("--extern")
-            .arg(format!(
-                "hemplate={}",
-                debug.join("libhemplate.rlib").display()
-            ))
-            .arg("-L")
-            .arg(format!("dependency={}", build.join("debug/deps").display()))
+            .arg(format!("hemplate={}", libraries.hemplate.display()))
+            .args(
+                libraries
+                    .dependency_dirs
+                    .iter()
+                    .flat_map(|dir| ["-L".to_owned(), format!("dependency={}", dir.display())]),
+            )
             .arg(path)
             .arg("-o")
             .arg(bin)

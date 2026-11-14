@@ -24,4 +24,6 @@ default = []
 hemx-core = { version = "=0.8.0", path = "../hemx-core" }
 hemx-derive = { version = "=0.8.0", path = "../hemx-derive" }
 
-hemplate = { version = "0.6.0", default-features = false }
+[dev-dependencies]
+# Only the rendering benchmark renders a Hemplate view.
+hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }

@@ -19,3 +19,6 @@ hemplate-core = { version = "0.6.0", features = ["surface"] }
 hemx-core = { version = "=0.8.0", path = "../hemx-core" }
 quote = "1"
 syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+serde_json = "1"

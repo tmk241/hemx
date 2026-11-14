@@ -1126,15 +1126,19 @@ mod tests {
             std::fs::create_dir_all(&restricted_nested).unwrap();
             std::fs::set_permissions(&restricted_nested, std::fs::Permissions::from_mode(0o000))
                 .unwrap();
-            let error = app()
+            // A privileged user (root in a container) reads the directory anyway;
+            // only an unreadable directory can show how the error propagates.
+            let unreadable = std::fs::read_dir(&restricted_nested).is_err();
+            let result = app()
                 .check_format(false)
                 .template_dir(&restricted_root)
                 .out_dir(base.join("restricted-out"))
-                .run()
-                .unwrap_err();
+                .run();
             std::fs::set_permissions(&restricted_nested, std::fs::Permissions::from_mode(0o700))
                 .unwrap();
-            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            if unreadable {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            }
         }
 
         let invalid_heml = base.join("invalid-heml");
