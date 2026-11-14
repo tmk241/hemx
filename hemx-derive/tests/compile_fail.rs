@@ -1355,6 +1355,10 @@ fn check_fixture(fixture: &Fixture) -> std::process::Output {
         .env_remove("OUT_DIR")
         .arg("check")
         .arg("--quiet")
+        // The tests read these diagnostics as text; an inherited
+        // `CARGO_TERM_COLOR=always` would interleave them with escape codes.
+        .arg("--color")
+        .arg("never")
         .arg("--manifest-path")
         .arg(fixture.path.join("Cargo.toml"))
         // Cargo serializes access to a shared target directory, so all fixtures reuse
