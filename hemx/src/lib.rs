@@ -4,14 +4,14 @@
 //! here, and import generated resources through `#[hemx::surface]`.
 
 pub use hemx_core::{
-    navigate, push, redirect, replace, CssClass, CssClasses, Effect, Form, FormContract,
-    FormControlKind, FormError, FormField, FormModel, FormValue, FromForm, IntoEffect,
+    push, replace, CssClass, CssClasses, Effect, Form, FormContract, FormControlKind, FormError,
+    FormField, FormModel, FormValue, FromForm, IntoEffect,
 };
 
 /// Generated metadata tokens used by macros, generated code, integrations, and tests.
 ///
-/// These stay addressable for compatibility, but ordinary app code should use generated
-/// helpers instead of naming raw handles, params, events, or component refs.
+/// Generated code names them through this crate; application code uses the generated
+/// helpers instead of raw handles, params, events, or component refs.
 #[doc(hidden)]
 pub use hemx_core::{ComponentRef, EventName, GeneratedTarget, Handle, ParamName};
 pub use hemx_derive::{app, component, form, handler, surface};
@@ -38,8 +38,7 @@ pub trait KeyedPartial {
 pub mod prelude {
     pub use crate::Html;
     pub use hemx_core::{
-        navigate, push, redirect, replace, CssClass, CssClasses, Form, FormModel, FormValue,
-        IntoEffect,
+        push, replace, CssClass, CssClasses, Form, FormModel, FormValue, IntoEffect,
     };
     pub use hemx_derive::{app, component, form, handler, surface};
 }

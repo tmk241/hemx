@@ -37,6 +37,15 @@ fn failure(observed: &Value) {
 }
 
 pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
+    // The browser decoder's verdict on every Visit URL is `is_visit_url`'s.
+    let observed = case(report, checked, "wire-visit-parity");
+    let verdicts = observed.as_array().expect("Visit URL verdicts");
+    assert_eq!(verdicts.len(), 24);
+    for verdict in verdicts {
+        let url = verdict[0].as_str().unwrap();
+        let rust = hemx::advanced::is_visit_url(url);
+        assert_eq!(verdict[1], rust, "{url:?}");
+    }
     // ABI envelope 20 + the 17-byte marker patch + four Dispatch envelopes
     // (tag + length + one-byte event name + payload length). Payload is the
     // remaining exact batch budget, not a JS-authored approximation.
@@ -69,6 +78,7 @@ pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
         "bytes-over",
         "batch-over",
         "effects-over",
+        "visit-scheme",
     ] {
         let observed = case(report, checked, &format!("wire-{name}"));
         assert_eq!(observed["accepted"], false, "{name}");
@@ -83,6 +93,12 @@ pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
                 .unwrap()
                 .contains("fingerprint"));
         }
+        if name == "visit-scheme" {
+            let message = observed["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(message.contains("Visit URL"), "{message}");
+        }
     }
 
     for (name, pulls, cancels, used) in [
@@ -95,6 +111,8 @@ pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
         ("wire-fingerprint", 3, 0, true),
         // Header/HTTP rejection never reads the body; it must still release it.
         ("header-fingerprint", 0, 1, true),
+        // A response that names no build is not applied to a built root.
+        ("header-missing", 0, 1, true),
         ("http-error", 0, 1, true),
         ("stream-error", 1, 0, true),
     ] {
@@ -118,6 +136,10 @@ pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
             }
             "header-fingerprint" | "wire-fingerprint" => {
                 assert!(message.contains("fingerprint"));
+            }
+            "header-missing" => {
+                let unbuilt = message.contains("no applicable content");
+                assert!(unbuilt, "{message}");
             }
             "oversize" | "length-oversize" | "length-understated" => {
                 assert!(message.contains(&MAX_BATCH_BYTES.to_string()));

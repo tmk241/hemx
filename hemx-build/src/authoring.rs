@@ -58,9 +58,14 @@ pub(super) fn reject_dynamic_resource_attrs(
         .filter(|attr| attr.origin == AttributeOrigin::Dynamic)
     {
         let name = attr.name.as_str();
+        // A root must be static too: the build stamps it with its fingerprint.
         if matches!(
             name,
-            "data-hemx-slot" | "data-hemx-collection" | "data-hemx-handle" | "data-hemx-form"
+            "data-hemx-slot"
+                | "data-hemx-collection"
+                | "data-hemx-handle"
+                | "data-hemx-form"
+                | "data-hemx-root"
         ) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -92,12 +97,10 @@ pub(super) fn known_hemx_attr(name: &str) -> bool {
             | "data-hemx-debounce"
             | "data-hemx-throttle"
             | "data-hemx-every"
-            | "data-hemx-interval"
             | "data-hemx-revealed"
             | "data-hemx-revealed-ahead"
             | "data-hemx-disable-while-pending"
             | "data-hemx-policy"
-            | "data-hemx-nav"
             | "data-hemx-history"
             | "data-hemx-boost"
             | "data-hemx-error-for"
@@ -179,7 +182,6 @@ pub(super) fn reject_invalid_hemx_attr_values(
                 ));
             }
             "data-hemx-debounce" | "data-hemx-throttle" | "data-hemx-every"
-            | "data-hemx-interval"
                 if !valid_duration(value) =>
             {
                 return Err(invalid_hemx_value(
@@ -242,23 +244,22 @@ pub(super) fn reject_invalid_hemx_attr_placement(
             "expected a non-void element that can contain rows",
         ));
     }
-    if has_attr(attrs, "data-hemx-nav")
-        && (tag != "a"
-            || !has_attr(attrs, "href")
-            || static_attr(attrs, "href").is_some_and(|href| href.trim().is_empty()))
-    {
-        return Err(invalid_hemx_placement(
-            path,
-            "data-hemx-nav",
-            "expected a real `<a href=...>` link so navigation works without JavaScript",
-        ));
-    }
-    if has_attr(attrs, "data-hemx-boost") && matches!(tag, "a" | "form") {
-        return Err(invalid_hemx_placement(
-            path,
-            "data-hemx-boost",
-            "expected a container around descendant links/forms; use `data-hemx-nav` on anchors or `data-hemx-handle` on forms",
-        ));
+    // Boost enhances links and GET forms that work without JavaScript; a POST
+    // form is enhanced only as a generated action.
+    if has_attr(attrs, "data-hemx-boost") {
+        let real_link = tag == "a"
+            && has_attr(attrs, "href")
+            && !static_attr(attrs, "href").is_some_and(|href| href.trim().is_empty());
+        let post_form = tag == "form"
+            && static_attr(attrs, "method")
+                .is_some_and(|method| !method.trim().eq_ignore_ascii_case("get"));
+        if (tag == "a" && !real_link) || post_form {
+            return Err(invalid_hemx_placement(
+                path,
+                "data-hemx-boost",
+                "expected a real `<a href=...>` link, a GET form, or an element containing them; enhance a POST form with `data-hemx-handle`",
+            ));
+        }
     }
     if has_attr(attrs, "data-hemx-sse") && !has_attr(attrs, "data-hemx-root") {
         return Err(invalid_hemx_placement(
@@ -318,23 +319,12 @@ fn valid_runtime_event(value: &str) -> bool {
     )
 }
 
-fn valid_duration(value: &str) -> bool {
-    let value = value.trim();
-    let digits = value
-        .strip_suffix("ms")
-        .or_else(|| value.strip_suffix('s'))
-        .unwrap_or(value);
-    !digits.is_empty() && digits.as_bytes().iter().all(u8::is_ascii_digit)
-}
-
-fn valid_timeout(value: &str) -> bool {
-    // Match the browser's String.trim: unlike Rust whitespace, it includes
-    // the byte-order mark and excludes NEXT LINE (U+0085).
+/// A duration as the browser runtime reads it: integer milliseconds (bare or
+/// `ms`) or seconds (`s`) within 0..=2147483647 ms, trimmed like JavaScript's
+/// `String.trim` (which, unlike Rust, includes U+FEFF and excludes U+0085).
+fn duration_ms(value: &str) -> Option<u32> {
     let value =
         value.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{0085}'));
-    if !valid_duration(value) {
-        return false;
-    }
     let (digits, multiplier) = if let Some(digits) = value.strip_suffix("ms") {
         (digits, 1)
     } else if let Some(digits) = value.strip_suffix('s') {
@@ -342,11 +332,22 @@ fn valid_timeout(value: &str) -> bool {
     } else {
         (value, 1)
     };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     digits
         .parse::<u32>()
         .ok()
         .and_then(|duration| duration.checked_mul(multiplier))
-        .is_some_and(|milliseconds| (1..=i32::MAX as u32).contains(&milliseconds))
+        .filter(|milliseconds| *milliseconds <= i32::MAX as u32)
+}
+
+fn valid_duration(value: &str) -> bool {
+    duration_ms(value).is_some()
+}
+
+fn valid_timeout(value: &str) -> bool {
+    duration_ms(value).is_some_and(|milliseconds| milliseconds > 0)
 }
 
 fn invalid_hemx_value(path: &Path, attr: &str, value: &str, expectation: &str) -> io::Error {
@@ -373,6 +374,164 @@ pub(super) fn reject_unkeyed_loop(
     } else {
         Ok(())
     }
+}
+
+/// Byte locations work for supplied surfaces too; no source reread is needed.
+pub(super) fn attribute_error(
+    path: &Path,
+    attr: &SurfaceAttribute,
+    message: impl std::fmt::Display,
+) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "{}: bytes {}..{}: {message}",
+            path.display(),
+            attr.span.start,
+            attr.span.end
+        ),
+    )
+}
+
+pub(super) fn reject_reserved_form_controls(
+    path: &Path,
+    node: &hemplate_core::surface::SurfaceNode,
+    form: Option<&hemplate_core::surface::SurfaceForm>,
+) -> io::Result<()> {
+    if let Some(control) = form
+        .into_iter()
+        .flat_map(|form| &form.controls)
+        .find(|control| matches!(control.name.as_str(), "__h" | "__b"))
+    {
+        let attr = node
+            .attrs
+            .iter()
+            .find(|attr| attr.name == "data-hemx-handle")
+            .expect("handled form");
+        return Err(attribute_error(path, attr, format!("handled form contains reserved control `{}`; remove it, Hemx generates __h and __b", control.name)));
+    }
+    Ok(())
+}
+
+pub(super) fn reject_invalid_resource_names(
+    path: &Path,
+    attrs: &[SurfaceAttribute],
+) -> io::Result<()> {
+    for attr in attrs
+        .iter()
+        .filter(|attr| attr.origin == AttributeOrigin::Static)
+    {
+        let Some(kind) = attr.name.strip_prefix("data-hemx-") else {
+            continue;
+        };
+        if !matches!(kind, "slot" | "collection" | "handle" | "form") {
+            continue;
+        }
+        let name = attr.value.as_deref().unwrap_or("");
+        if crate::artifact::rust_ident(name).is_none() {
+            return Err(attribute_error(path, attr, format!("invalid hemx {kind} name `{name}`; expected a Rust identifier (not a keyword or `_`)")));
+        }
+        // Constants and functions share the value namespace. Generated modules
+        // and braced target types are in the type namespace and may coexist
+        // with resource constants of the same name.
+        let reserved = matches!(name, "COMPONENT" | "put" | "render")
+            || (kind == "handle" && name == "ALL_IDS");
+        if reserved {
+            return Err(attribute_error(
+                path,
+                attr,
+                format!(
+                    "hemx {kind} name `{name}` collides with a generated item; choose another name"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn reject_key_without_loop(path: &Path, attrs: &[SurfaceAttribute]) -> io::Result<()> {
+    if let Some(key) = attrs.iter().find(|attr| attr.name == "h-key") {
+        if !attrs.iter().any(|attr| attr.name == "h-for") {
+            return Err(attribute_error(path, key, "h-key requires h-for on the same element; use data-hemx-key or +data-hemx-key for a rendered row key"));
+        }
+    }
+    Ok(())
+}
+
+/// The surface records lexical scopes, not DOM ancestry. Walk the parsed tree
+/// with those same attribute facts to check the runtime's nearest-key boundary.
+pub(super) fn validate_rendered_row_keys(
+    path: &Path,
+    document: &hemplate_core::ast::RangeNode<String, hemplate_core::ast::Document<String>>,
+    surface: &SurfaceDocument,
+) -> io::Result<()> {
+    use hemplate_core::ast::{Element, HemplateNode, RangeNode};
+    use hemplate_core::surface::SurfaceNode;
+
+    fn visit<'a>(
+        path: &Path,
+        nodes: &[RangeNode<String, HemplateNode<String>>],
+        facts: &BTreeMap<usize, &'a SurfaceNode>,
+        loop_key: Option<&'a str>,
+        inherited_key: bool,
+    ) -> io::Result<()> {
+        for node in nodes {
+            let HemplateNode::Element(element) = node.hemplate() else {
+                continue;
+            };
+            let (attrs, children) = match element {
+                Element::RegularElement(element) => {
+                    (element.0.hemplate().1.as_ref(), &element.1[..])
+                }
+                Element::VoidElement(element) => (element.0.hemplate().1.as_ref(), &[][..]),
+                Element::SelfClosingElement(element) => (element.1.as_ref(), &[][..]),
+                Element::ScriptElement(element) => (element.0.hemplate().1.as_ref(), &[][..]),
+                Element::StyleElement(element) => (element.0.hemplate().1.as_ref(), &[][..]),
+            };
+            let fact = attrs
+                .and_then(|attrs| attrs.hemplate().0.first())
+                .and_then(|attr| facts.get(&attr.range().start_byte));
+            let mut loop_key = loop_key;
+            let mut has_key = inherited_key;
+            if let Some(fact) = fact {
+                reject_key_without_loop(path, &fact.attrs)?;
+                if fact.attrs.iter().any(|attr| attr.name == "h-for") {
+                    loop_key = crate::artifact::keyed_loop_expr(&fact.attrs);
+                    has_key = false; // An outer iteration's key cannot identify this row.
+                }
+                let rendered =
+                    !matches!(&fact.kind, SurfaceNodeKind::Element { tag } if tag == "template");
+                if rendered {
+                    if fact.attrs.iter().any(|attr| {
+                        matches!(attr.name.as_str(), "data-hemx-root" | "data-hemx-island")
+                    }) {
+                        has_key = false;
+                    }
+                    has_key |= fact.attrs.iter().any(|attr| attr.name == "data-hemx-key");
+                }
+                if let Some(key) = loop_key {
+                    if let Some(slot) = fact.attrs.iter().find(|attr| attr.name == "data-hemx-slot")
+                    {
+                        if !has_key {
+                            return Err(attribute_error(path, slot, format!(
+                                "keyed row slot `{}` has no rendered key in this loop iteration; add +data-hemx-key=\"{key}\" to this element or an ancestor inside the same loop and root",
+                                slot.value.as_deref().unwrap_or("")
+                            )));
+                        }
+                    }
+                }
+            }
+            visit(path, children, facts, loop_key, has_key)?;
+        }
+        Ok(())
+    }
+
+    let facts = surface
+        .nodes
+        .iter()
+        .filter_map(|node| node.attrs.first().map(|attr| (attr.span.start, node)))
+        .collect();
+    visit(path, document.hemplate().children(), &facts, None, false)
 }
 
 #[cfg(test)]

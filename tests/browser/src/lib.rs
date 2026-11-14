@@ -165,6 +165,62 @@ pub fn cases() -> Value {
             }],
         ),
         (
+            "replace-radio",
+            vec![Effect::Patch {
+                target: target(1),
+                mode: PatchMode::Replace,
+                html: html(r#"<input id="fresh" type="radio" name="pick" value="b" checked>"#),
+            }],
+        ),
+        (
+            "replace-radio-island",
+            vec![Effect::Patch {
+                target: target(1),
+                mode: PatchMode::Replace,
+                html: html(
+                    r#"<div data-hemx-island="w"><input id="fresh" type="radio" name="pick" value="b" checked></div>"#,
+                ),
+            }],
+        ),
+        (
+            "replace-radio-form",
+            vec![Effect::Patch {
+                target: target(1),
+                mode: PatchMode::Replace,
+                html: html(
+                    r#"<form id="new"><input id="fresh" type="radio" name="pick" value="b" checked></form>"#,
+                ),
+            }],
+        ),
+        (
+            "delta-radio-transient",
+            vec![Effect::RowsDelta {
+                target: target(1),
+                from: hemx::advanced::order_hash(["a"]),
+                to: hemx::advanced::order_hash(["a"]),
+                steps: vec![
+                    hemx::advanced::RowStep::Place {
+                        key: "x".into(),
+                        before: None,
+                    },
+                    hemx::advanced::RowStep::Remove("x".into()),
+                ],
+                rows: vec![(
+                    "x".into(),
+                    html(
+                        r#"<li data-hemx-key="x"><input id="fresh" type="radio" name="pick" value="b" checked></li>"#,
+                    ),
+                )],
+            }],
+        ),
+        (
+            "visit-external",
+            vec![Effect::Visit {
+                url: "https://elsewhere.invalid/landing".into(),
+                history: HistoryMode::Push,
+            }],
+        ),
+        (
             "batch-prefix-failure",
             vec![
                 patch(PatchMode::Morph, "prefix"),

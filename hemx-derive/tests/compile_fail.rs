@@ -39,7 +39,7 @@ hemx = {{ path = {:?} }}
 mod todos {
     #[hemx::handler]
     fn create() -> impl hemx::IntoEffect {
-        hemx::advanced::EffectBatch::default()
+        ()
     }
 }
 "#,
@@ -315,7 +315,7 @@ hemx = {{ path = {:?} }}
         "src/lib.rs",
         r#"#[hemx::handler]
 fn missing() -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 
 #[hemx::handler]
@@ -361,7 +361,7 @@ hemx = {{ path = {:?} }}
         "src/lib.rs",
         r#"#[hemx::handler(client)]
 fn save() -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -407,7 +407,7 @@ hemx = {{ path = {:?} }}
         "src/lib.rs",
         r#"#[hemx::handler]
 fn create() -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -417,7 +417,7 @@ fn create() -> impl hemx::IntoEffect {
     assert!(!output.status.success(), "fixture unexpectedly compiled");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("#[hemx::handler] could not find"),
+        stderr.contains("cannot read generated metadata") && stderr.contains("hemx.syms"),
         "missing handler syms diagnostic in stderr:\n{stderr}"
     );
     assert!(
@@ -466,7 +466,7 @@ hemx = {{ path = {:?} }}
         "src/lib.rs",
         r#"#[hemx::handler]
 fn show(todo_id: String) -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -843,7 +843,7 @@ hemx = {{ path = {:?} }}
         "src/lib.rs",
         r#"#[hemx::handler]
 fn create() -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -899,7 +899,7 @@ struct State<T>(T);
 
 #[hemx::handler]
 fn create(_state: State<App>) -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -954,7 +954,7 @@ hemx = {{ path = {:?} }}
 
 #[hemx::handler]
 fn create(_form: hemx::Form<CreateTodo>) -> impl hemx::IntoEffect {
-    hemx::advanced::EffectBatch::default()
+    ()
 }
 "#,
     );
@@ -1008,7 +1008,7 @@ pub mod ui {}
     assert!(!output.status.success(), "fixture unexpectedly compiled");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("#[hemx::surface] could not find"),
+        stderr.contains("cannot read generated module") && stderr.contains("hemx.generated.rs"),
         "missing surface include diagnostic in stderr:\n{stderr}"
     );
     assert!(
@@ -1148,8 +1148,211 @@ hemx = {{ path = {:?} }}
     );
 }
 
+fn macro_fixture(name: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    fixture.write(
+        "Cargo.toml",
+        &format!(
+            r#"[package]
+name = "{name}"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+hemx = {{ path = {:?} }}
+"#,
+            repo_path("hemx")
+        ),
+    );
+    fixture
+}
+
+#[test]
+fn every_metadata_consumer_fails_closed_with_path_and_cause() {
+    for (name, setup, cause) in [
+        ("missing", "", "No such file"),
+        (
+            "directory",
+            "std::fs::create_dir_all(out.join(\"hemx.syms\")).unwrap();",
+            "directory",
+        ),
+        (
+            "utf8",
+            "std::fs::write(out.join(\"hemx.syms\"), [0xff]).unwrap();",
+            "UTF-8",
+        ),
+    ] {
+        let fixture = macro_fixture(&format!("hemx-metadata-{name}-fail"));
+        fixture.write(
+            "build.rs",
+            &format!(
+                r#"fn main() {{
+            let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+            {setup}
+        }}"#
+            ),
+        );
+        fixture.write(
+            "src/lib.rs",
+            r#"#[hemx::handler]
+fn known() -> impl hemx::IntoEffect { () }
+#[hemx::form("empty")]
+struct Empty {}
+#[hemx::component]
+mod handlers {}
+"#,
+        );
+        let output = check_fixture(&fixture);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name} compiled");
+        assert_eq!(
+            stderr
+                .matches("error: cannot read generated metadata")
+                .count(),
+            3,
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("/out/hemx.syms") && stderr.contains(cause),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("proc macro panicked"), "{stderr}");
+    }
+    let fixture = macro_fixture("hemx-metadata-no-out-dir-fail");
+    fixture.write("src/lib.rs", "#[hemx::component] mod handlers {}");
+    let output = check_fixture(&fixture);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "missing OUT_DIR compiled");
+    assert!(
+        stderr.contains("$OUT_DIR/hemx.syms") && stderr.contains("OUT_DIR is not set"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn declared_empty_form_model_compiles() {
+    let fixture = macro_fixture("hemx-empty-form-pass");
+    fixture.write("build.rs", r#"fn main() {
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("hemx.syms"), "hemx-syms-v1\nform\tpage.heml::empty\tempty\t42\n").unwrap();
+    }"#);
+    fixture.write(
+        "src/lib.rs",
+        r#"#[hemx::form("empty")]
+pub struct Empty {}
+pub fn decode() -> Result<Empty, hemx::FormError> {
+    <Empty as hemx::FromForm>::from_form_fields(&[])
+}
+pub const FORM: hemx::Form<Empty> = Empty::FORM;
+"#,
+    );
+    let output = check_fixture(&fixture);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn surface_rejects_non_modules_and_keeps_authored_error_spans() {
+    for (name, item) in [
+        ("function", "fn wrong() {}"),
+        ("struct", "struct Wrong { field: u32 }"),
+    ] {
+        let fixture = macro_fixture(&format!("hemx-surface-{name}-fail"));
+        fixture.write(
+            "build.rs",
+            r#"fn main() {
+            let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+            std::fs::write(out.join("hemx.generated.rs"), "").unwrap();
+        }"#,
+        );
+        fixture.write("src/lib.rs", &format!("#[hemx::surface]\n{item}"));
+        let output = check_fixture(&fixture);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("must be used on an inline module")
+        );
+    }
+    let fixture = macro_fixture("hemx-surface-spans-fail");
+    fixture.write(
+        "build.rs",
+        r#"fn main() {
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("hemx.generated.rs"), "").unwrap();
+    }"#,
+    );
+    fixture.write(
+        "src/lib.rs",
+        "#[hemx::surface]\nmod ui {\n    pub const BROKEN: MissingType = 1;\n}\n",
+    );
+    let output = check_fixture(&fixture);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("src/lib.rs:3:") && stderr.contains("cannot find type `MissingType`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn handler_supported_shapes_remain_accepted() {
+    let fixture = macro_fixture("hemx-handler-return-pass");
+    fixture.write("build.rs", r#"fn main() {
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let mut syms = String::from("hemx-syms-v1\n");
+        for name in ["sync_ok", "async_ok", "sync_result", "async_result", "generic", "result_alias", "const_ok", "impl_input", "borrowed", "destructured", "__hemx_handler_return", "supertrait", "associated"] {
+            syms.push_str(&format!("handle\tpage.heml::{name}\t{name}\t1\n"));
+        }
+        std::fs::write(out.join("hemx.syms"), syms).unwrap();
+    }"#);
+    fixture.write("src/lib.rs", r#"fn __hemx_handler_effect() -> u32 { 7 }
+fn __hemx_handler_result() -> u32 { 8 }
+#[hemx::handler]
+pub fn sync_ok() -> impl hemx::IntoEffect { assert_eq!(__hemx_handler_effect(), 7); return (); }
+#[hemx::handler]
+pub async fn async_ok() -> impl hemx::IntoEffect { async {}.await }
+#[hemx::handler]
+pub fn sync_result() -> std::result::Result<impl hemx::IntoEffect, ()> { assert_eq!(__hemx_handler_result(), 8); Ok(())?; Ok(()) }
+#[hemx::handler]
+pub async fn async_result() -> std::result::Result<impl hemx::IntoEffect, ()> { async { Ok(()) }.await?; Ok(()) }
+#[hemx::handler]
+pub fn generic<T: hemx::IntoEffect>(effect: T) -> T { effect }
+type Result<T> = std::result::Result<T, ()>;
+#[hemx::handler]
+pub fn result_alias() -> Result<impl hemx::IntoEffect> { Ok(()) }
+#[hemx::handler]
+pub const fn const_ok() -> impl hemx::IntoEffect + Copy { () }
+const _: () = { let _ = const_ok(); };
+#[hemx::handler]
+pub fn impl_input(value: impl hemx::IntoEffect) -> impl hemx::IntoEffect { value }
+pub struct Borrowed<'a>(&'a u32);
+impl hemx::IntoEffect for Borrowed<'_> { fn append_to(self, _: &mut Vec<hemx::advanced::Effect>) { assert_eq!(*self.0, 7); } }
+#[hemx::handler]
+pub fn borrowed<'a>(value: &'a u32) -> Borrowed<'a> { Borrowed(value) }
+#[hemx::handler]
+pub fn destructured((value,): ((),)) -> impl hemx::IntoEffect { value }
+#[hemx::handler]
+pub fn __hemx_handler_return() -> impl hemx::IntoEffect { () }
+pub trait MyEffect: hemx::IntoEffect {}
+impl MyEffect for () {}
+#[hemx::handler]
+pub fn supertrait() -> impl MyEffect { () }
+pub struct App;
+impl App { #[hemx::handler] pub fn associated() -> impl hemx::IntoEffect { () } }
+"#);
+    let output = check_fixture(&fixture);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn check_fixture(fixture: &Fixture) -> std::process::Output {
     Command::new("cargo")
+        // A consumer without build.rs must not inherit this test crate's metadata.
+        .env_remove("OUT_DIR")
         .arg("check")
         .arg("--quiet")
         .arg("--manifest-path")

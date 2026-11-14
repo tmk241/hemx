@@ -1,7 +1,8 @@
 use hemx_core::{
-    fold_batches, navigate, redirect, replace, BuildFingerprint, Effect, EffectBatch, EventName,
-    Form, HistoryMode, KeyedSlot, ParamName, PatchMode, ResourceId, ResourceKind, ResourceRef,
-    SafeHtml, ScopeKey, ScrollBehavior, ScrollBlock, Slot, WireError, EFFECT_BATCH_ABI_VERSION,
+    fold_batches, push, replace, BuildFingerprint, Effect, EffectBatch, EventName, Form,
+    HistoryMode, IntoEffect, KeyedSlot, ParamName, PatchMode, ResourceId, ResourceKind,
+    ResourceRef, SafeHtml, ScopeKey, ScrollBehavior, ScrollBlock, Slot, WireError,
+    EFFECT_BATCH_ABI_VERSION,
 };
 
 fn reference(id: u32, scope: Option<ScopeKey>) -> ResourceRef {
@@ -156,7 +157,7 @@ fn generated_resource_helpers_preserve_target_keys_and_navigation_modes() {
     );
 
     assert!(matches!(
-        navigate("/push"),
+        push("/push"),
         Effect::Visit {
             history: HistoryMode::Push,
             ..
@@ -164,13 +165,6 @@ fn generated_resource_helpers_preserve_target_keys_and_navigation_modes() {
     ));
     assert!(matches!(
         replace("/replace"),
-        Effect::Visit {
-            history: HistoryMode::Replace,
-            ..
-        }
-    ));
-    assert!(matches!(
-        redirect("/redirect"),
         Effect::Visit {
             history: HistoryMode::Replace,
             ..
@@ -522,7 +516,7 @@ fn empty_singleton_and_shared_runs_keep_their_operations() {
 }
 
 #[test]
-fn coalescing_enforces_the_total_effect_limit_without_partial_folding() {
+fn coalescing_enforces_the_total_effect_limit_by_starting_the_next_run() {
     let run = [
         batch(vec![patch(1, "x"); hemx_core::MAX_EFFECTS / 2]),
         batch(vec![patch(1, "y"); hemx_core::MAX_EFFECTS / 2]),
@@ -532,7 +526,11 @@ fn coalescing_enforces_the_total_effect_limit_without_partial_folding() {
     assert!(oversized.iter().all(|batch| batch.to_wire().is_ok()));
     assert!(hemx_core::folds_into(&oversized[1], &oversized[2]));
     assert_eq!(hemx_core::fold_run(&oversized), None);
-    assert_eq!(fold_batches(oversized.clone()), oversized.to_vec());
+    // The batch that would exceed the limit opens the next run; nothing is lost.
+    assert_eq!(
+        fold_batches(oversized.clone()),
+        vec![concatenated(&run), oversized[2].clone()]
+    );
 }
 
 #[test]
@@ -573,4 +571,66 @@ fn coalescing_does_not_combine_per_declaration_row_step_limits() {
         rows: vec![],
     }]);
     assert_coalesces(&[delta.clone(), delta]);
+}
+
+#[test]
+fn visits_accept_only_origin_paths_and_http_urls() {
+    for url in [
+        "/",
+        "/items/7?tab=2#top",
+        "https://example.com",
+        "HTTP://example.com:8080/a?b",
+        "http://[::1]:65535/x",
+    ] {
+        assert!(hemx_core::is_visit_url(url), "{url}");
+        let batch = push(url).into_batch(BuildFingerprint(1));
+        assert_eq!(EffectBatch::from_wire(&batch.to_wire().unwrap()), Ok(batch));
+    }
+    for url in [
+        "",
+        "items/7",
+        "?page=2",
+        "//example.com/path",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "http://?x",
+        "https://user:secret@example.com/",
+        "http://:80/",
+        "http://[broken/",
+        "http://a:65536/",
+        "http://b\u{fc}cher.example/",
+        "/a\u{feff}b",
+        "/a b",
+        "/a\\b",
+        "/a\nb",
+    ] {
+        assert!(!hemx_core::is_visit_url(url), "{url:?}");
+        let batch = push(url).into_batch(BuildFingerprint(1));
+        assert_eq!(batch.to_wire(), Err(WireError::InvalidUrl), "{url:?}");
+    }
+    // The decoder refuses the same URLs in otherwise canonical bytes.
+    let placeholder = "/xxxxxxxxxxxxxxxxxx";
+    let script = "javascript:alert(1)";
+    assert_eq!(placeholder.len(), script.len());
+    let mut bytes = push(placeholder)
+        .into_batch(BuildFingerprint(1))
+        .to_wire()
+        .unwrap();
+    let at = bytes
+        .windows(placeholder.len())
+        .position(|window| window == placeholder.as_bytes())
+        .unwrap();
+    bytes[at..at + script.len()].copy_from_slice(script.as_bytes());
+    assert_eq!(EffectBatch::from_wire(&bytes), Err(WireError::InvalidUrl));
+}
+
+#[test]
+fn optional_form_fields_are_none_when_absent_or_blank() {
+    use hemx_core::optional_form_value;
+    // A blank optional number input submits `age=`; that is no value.
+    assert_eq!(optional_form_value::<u32>(Some("")), Ok(None));
+    assert_eq!(optional_form_value::<u32>(None), Ok(None));
+    assert_eq!(optional_form_value::<u32>(Some("42")), Ok(Some(42)));
+    assert!(optional_form_value::<u32>(Some("x")).is_err());
+    assert_eq!(optional_form_value::<String>(Some("")), Ok(None));
 }

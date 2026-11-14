@@ -277,3 +277,24 @@ fn row_deltas_are_inspected_like_full_declarations() {
     );
     assert!(inspected.payload_contains("added"));
 }
+
+#[test]
+fn text_and_navigation_assertions_check_what_they_name() {
+    let target = TestTarget(ResourceKind::Slot, 1);
+    let slot = Slot::<String>::new(1);
+    // Text is decoded content: escaped characters match as written, markup
+    // inside attributes never does.
+    let escaped = hemx_test::inspect(slot.text("a < b"));
+    assert!(escaped.updates_text_containing(target, "a < b"));
+    let attribute = hemx_test::inspect(Effect::Patch {
+        target: ResourceRef::unscoped(ResourceId::new(ResourceKind::Slot, 1)),
+        mode: PatchMode::Morph,
+        html: SafeHtml::trusted(r#"<span title="saved">failed</span>"#),
+    });
+    assert!(!attribute.updates_text_containing(target, "saved"));
+    assert!(attribute.updates_text_containing(target, "failed"));
+    // A replace navigation is not a push.
+    let redirect = hemx_test::inspect(hemx_core::replace("/done"));
+    assert!(!redirect.pushes_to("/done"));
+    assert!(hemx_test::inspect(hemx_core::push("/done")).pushes_to("/done"));
+}

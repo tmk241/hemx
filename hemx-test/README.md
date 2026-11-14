@@ -181,34 +181,15 @@ requires a 2xx or 3xx response from the selected path. Startup errors include
 the process label, readiness attempts, exit status when available, and bounded
 stdout/stderr. Readers keep draining after the capture limit so noisy children
 do not deadlock. Explicit `shutdown` and `Drop` both kill, wait for, and reap a
-running child and are safe to call more than once.
+running child and are safe to call more than once. On Unix the child leads its
+own process group, and cleanup (also after an early exit) kills the whole
+group, so a launcher's server cannot outlive the test or hold its output pipes
+open. A process that leaves the group (`setsid`) is not tracked; cleanup then
+stops reading its output after two seconds instead of hanging.
 
-`TestProcess::start` remains available as the compact compatibility entry point
-for TCP readiness. The harness intentionally does not reserve ports or claim
+The harness intentionally does not reserve ports or claim
 that a reserve-then-bind handoff is atomic.
 
-## Migrating selector helpers
-
-The original `0.1.0` crate exposed app-specific CSS builders and island/browser
-probe helpers. They duplicated CSS syntax, made application structure look like
-a framework contract, and could not prove browser behavior. They are removed
-from the next release rather than preserved as a second testing vocabulary.
-
-- Replace semantic selector builders such as `article_selector`,
-  `class_selector`, and `nav_link_selector` with the CSS selector that expresses
-  the application's own HTML contract in `HtmlInspector`.
-- Replace `assert_rendered_target` and `assert_rendered_handle` with
-  `HtmlInspector::assert_target` and `HtmlInspector::assert_handle`; generated
-  resources remain the assertion vocabulary and raw runtime IDs stay private.
-- Replace `target_selector`, `handle_selector`, and keyed selector builders with
-  structural HTML assertions. Browser tests that genuinely need a selector
-  should keep that selector in their browser-test adapter.
-- Replace island probe scripts, readout selectors, event-name helpers, and SSE
-  marker strings with a focused real-browser journey; `hemx-test` does not
-  emulate JavaScript or runtime behavior.
-
-The generated-resource helpers for effect inspection and typed form bodies
-remain supported.
 
 ## License
 

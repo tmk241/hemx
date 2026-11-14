@@ -11,9 +11,14 @@
   }
   const root = content => `<main data-hemx-root data-hemx-build="0">${content}</main>`;
   let cases;
+  let fixtures = 0;
 
   async function fixture(markup, run, fingerprint = "0", beforeRuntime, options = {}) {
     const frame = document.createElement("iframe");
+    // A unique name keeps each fixture's session history apart: WebKit
+    // otherwise gives a new frame at the same position the history entries of
+    // earlier, removed fixture frames.
+    frame.name = `fixture-${++fixtures}`;
     // Use a real same-origin document: srcdoc would require replacing native
     // history APIs and could conceal GET navigation failures.
     try {
@@ -54,7 +59,7 @@
           observed.requests.push({ url: String(url), method: options.method || "GET", entries, headers: options.headers });
           observed.credentials.push(options.credentials);
           return new Response(new Uint8Array(${JSON.stringify(reply)}), {
-            headers: { "Content-Type": "application/hemx" }
+            headers: { "Content-Type": "application/hemx", "X-Hemx-Fingerprint": ${JSON.stringify(fingerprint)} }
           });
         };
       `;
@@ -136,6 +141,103 @@
       const accepted = apply(w, d, "visit-push");
       await waitFor(() => w.location.pathname === "/effects-visit", "Visit history update");
       return { accepted, path: w.location.pathname, historyDelta: w.history.length - history, requests: w.observed.requests, credentials: w.observed.credentials, diagnostics: w.observed.diagnostics };
+    });
+    // Fresh markup may not join a native radio group that another root owns
+    // (checking it would uncheck that root's radio); within one root it may.
+    for (const [name, foreign] of [["replace-radio-foreign", true], ["replace-radio-owned", false]]) {
+      const markup = foreign
+        ? '<section id="other" data-hemx-root><input id="theirs" type="radio" name="pick" value="a" checked></section><section id="mine" data-hemx-root><p data-hemx-resource="1">slot</p></section>'
+        : '<section id="mine" data-hemx-root><input id="own" type="radio" name="pick" value="a" checked><p data-hemx-resource="1">slot</p></section>';
+      await observe(name, markup, (w, d) => {
+        const accepted = w.hemx.applyBatch(new w.Uint8Array(cases.wire["replace-radio"]).buffer, d.querySelector("#mine"));
+        return { accepted, slot: Boolean(d.querySelector("#mine p")), fresh: Boolean(d.querySelector("#fresh")),
+          checked: Array.from(d.querySelectorAll("input:checked"), node => node.id), diagnostics: w.observed.diagnostics.length };
+      });
+    }
+    // A fresh island is another owner: its radio may not join the root's group.
+    await observe("replace-radio-island", '<section id="mine" data-hemx-root><input id="own" type="radio" name="pick" value="a" checked><p data-hemx-resource="1">slot</p></section>', (w, d) => {
+      const accepted = w.hemx.applyBatch(new w.Uint8Array(cases.wire["replace-radio-island"]).buffer, d.querySelector("#mine"));
+      return { accepted, slot: Boolean(d.querySelector("#mine p")), fresh: Boolean(d.querySelector("#fresh")),
+        checked: Array.from(d.querySelectorAll("input:checked"), node => node.id), diagnostics: w.observed.diagnostics.length };
+    });
+    // A form the fresh markup brings can pull in a radio of another root that
+    // names it, and a row a delta inserts and removes again still joins its
+    // group while it is there: both are refused before anything changes.
+    const theirs = '<section id="other" data-hemx-root><input id="theirs" type="radio" name="pick" value="a" form="new" checked></section>';
+    for (const [name, mine, wire] of [
+      ["replace-radio-form", '<section id="mine" data-hemx-root><p data-hemx-resource="1">slot</p></section>', "replace-radio-form"],
+      ["delta-radio-transient", '<section id="mine" data-hemx-root><ul data-hemx-resource="1" data-hemx-collection=""><li data-hemx-key="a">A</li></ul></section>', "delta-radio-transient"],
+    ]) {
+      await observe(name, (name === "delta-radio-transient" ? theirs.replace(' form="new"', "") : theirs) + mine, (w, d) => {
+        const accepted = w.hemx.applyBatch(new w.Uint8Array(cases.wire[wire]).buffer, d.querySelector("#mine"));
+        return { accepted, fresh: Boolean(d.querySelector("#fresh")),
+          checked: Array.from(d.querySelectorAll("input:checked"), node => node.id), diagnostics: w.observed.diagnostics.length };
+      });
+    }
+    // A nested root among a collection's rows belongs to that root: the
+    // collection's declaration is refused before anything changes.
+    await observe("rows-nested-root", root('<ul data-hemx-resource="1" data-hemx-collection=""><li id="a" data-hemx-key="a">A</li><li id="b" data-hemx-key="b" data-hemx-root>B</li><li id="c" data-hemx-key="c">C</li></ul>'), (w, d) => {
+      const list = d.querySelector("ul");
+      const observer = new w.MutationObserver(() => {});
+      observer.observe(list, { childList: true, subtree: true, attributes: true, characterData: true });
+      const accepted = apply(w, d, "rows-declare");
+      const mutations = observer.takeRecords().length;
+      observer.disconnect();
+      return { accepted, mutations, ids: Array.from(list.children, node => node.id), diagnostics: w.observed.diagnostics.length };
+    });
+    // An element with the root marker but no build was not rendered by Hemx: it
+    // is reported once, never bound, and receives nothing.
+    await observe("root-without-build", root('<p>built</p>'), async (w, d) => {
+      const errors = [];
+      d.addEventListener("hemx:error", event => errors.push(event.detail.message));
+      const stray = d.createElement("section");
+      stray.setAttribute("data-hemx-root", "");
+      stray.innerHTML = '<button id="act" type="button" data-hemx-action="5">Go</button><button type="button" data-hemx-action="5" data-hemx-revealed>Seen</button><p data-hemx-resource="1">before</p>';
+      d.body.append(stray);
+      await waitFor(() => errors.length > 0, "unbuilt root diagnostic");
+      stray.querySelector("#act").click();
+      stray.append(d.createElement("span")); // a second scan reports nothing new
+      w.dispatchEvent(new w.Event("resize")); // rebinding revealed actions skips it too
+      await pause(150);
+      let applied;
+      // A batch with content: the page must not apply it to an unbuilt root.
+      try { applied = w.hemx.applyBatch(new w.Uint8Array(cases.wire["batch-prefix-failure"]).buffer, stray); } catch (error) { applied = error.name; }
+      return { errors: errors.length, mentionsBuild: errors[0].includes("data-hemx-build"), requests: w.observed.requests.length, applied, text: stray.querySelector("p").textContent };
+    });
+    // A root that loses its build stops polling and ignores interactions; a
+    // build given back resumes it.
+    await observe("root-build-removed", root('<button id="poll" type="button" data-hemx-action="5" data-hemx-every="30">Poll</button>'), async (w, d) => {
+      const owner = d.querySelector("main");
+      await waitFor(() => w.observed.requests.length > 0, "polling");
+      owner.removeAttribute("data-hemx-build");
+      await pause(40);
+      const stopped = w.observed.requests.length;
+      d.querySelector("#poll").click();
+      await pause(150);
+      const silent = w.observed.requests.length === stopped;
+      owner.setAttribute("data-hemx-build", "0");
+      await waitFor(() => w.observed.requests.length > stopped, "resumed polling");
+      return { silent, resumed: true };
+    });
+    // Applications apply content to a root; there is no document-wide fallback.
+    await observe("api-requires-root", root('<p data-hemx-resource="1">before</p>'), (w, d) => {
+      const attempt = call => { try { call(); return "applied"; } catch (error) { return error.name; } };
+      const bytes = new w.Uint8Array(cases.wire.empty).buffer;
+      return {
+        batchWithout: attempt(() => w.hemx.applyBatch(bytes)),
+        batchDetached: attempt(() => w.hemx.applyBatch(bytes, d.createElement("main"))),
+        htmlWithout: attempt(() => w.hemx.applyHtml("<p>x</p>")),
+        text: d.querySelector("p").textContent,
+      };
+    });
+    // Another origin is an ordinary navigation, never fetched and applied.
+    await observe("effect-visit-external", root('<p data-hemx-resource="1">before</p>'), async (w, d) => {
+      const requests = w.observed.requests;
+      let unloading = false;
+      w.addEventListener("beforeunload", () => { unloading = true; });
+      const accepted = apply(w, d, "visit-external");
+      await waitFor(() => unloading, "native navigation");
+      return { accepted, unloading, requests: requests.length };
     });
     await observe("effect-batch-prefix", root('<p data-hemx-resource="1">before</p>'),
       (w, d) => ({ accepted: apply(w, d, "batch-prefix-failure"), text: d.querySelector("p").textContent, diagnostics: w.observed.diagnostics }));
@@ -230,7 +332,7 @@
       w.healRequests = [];
       w.fetch = async () => {
         w.healRequests.push("GET");
-        return new w.Response(healedPage(["a", "b", "c"]), { headers: { "Content-Type": "text/html" } });
+        return new w.Response(healedPage(["a", "b", "c"]), { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
       };
     });
     await observe("delta-heal-applied", root(abc), async (w, d) => {
@@ -247,7 +349,7 @@
       w.fetch = async () => {
         w.healRequests.push("GET");
         await gate;
-        return new w.Response(healedPage(["b", "c", "a"]), { headers: { "Content-Type": "text/html" } });
+        return new w.Response(healedPage(["b", "c", "a"]), { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
       };
     });
 
@@ -275,7 +377,7 @@
         w.healRequests = [];
         w.fetch = async (url, options = {}) => {
           w.healRequests.push(options.method || "GET");
-          return new w.Response(page, { headers: { "Content-Type": "text/html" } });
+          return new w.Response(page, { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
         };
       });
     }

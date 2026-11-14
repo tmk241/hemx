@@ -3,7 +3,7 @@
 One page with a nested component, one generated action, one server-owned counter. No JavaScript
 application code, database, external service, or authentication integration.
 
-From the repository root (Rust 1.91+ and the workspace's Hemplate checkout):
+From the repository root (Rust 1.91+):
 
 ```console
 cargo run -p hemx-counter-example -j4
@@ -23,6 +23,7 @@ cargo test -p hemx-counter-example -j4
 
 ## Follow the request
 
+
 - [`build.rs`](build.rs) runs `hemx-build` against
   [`templates/page.heml`](templates/page.heml) and
   [`templates/counter_value.heml`](templates/counter_value.heml). `#[hemx::surface]` includes the
@@ -33,8 +34,8 @@ cargo test -p hemx-counter-example -j4
   The templates were lowered when they compiled, so this render already contains
   the runtime markers and the form's hidden `__h` and build `__b`; there is no
   separate lowering step. The returned `Html` knows its build, and
-  `PageResponse::full` stamps the page root with the matching `data-hemx-build`
-  and sets the response header.
+  the page root already carries the matching `data-hemx-build`;
+  `PageResponse::full` sets the response header.
 - The page composes its presentational child with
   **`{+ CounterValue::new(self.count) +}`**. The child implements `Hemplate`, so
   this writes its markup directly into the parent's buffer; ordinary text values
@@ -45,7 +46,7 @@ cargo test -p hemx-counter-example -j4
   `heml` names a generated Rust module, not another template operator.
 - The template's script field is the typed `hemx_axum::RuntimeScript`, not an
   unchecked URL. The Router merges `hemx_axum::runtime_route()`, which serves
-  the actual bundled runtime at `runtime_js_route_path()`.
+  the actual bundled runtime at `runtime_js_path()`.
 - `POST /increment` is `hemx_axum::action(..)`: it extracts the interaction and
   dispatches the generated `heml::page::increment` handle to the checked
   `#[hemx::handler]`. Both native and enhanced requests take this path; the

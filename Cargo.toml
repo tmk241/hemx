@@ -3,7 +3,9 @@ resolver = "2"
 members = ["hemx", "hemx-core", "hemx-derive", "hemx-js", "hemx-axum", "hemx-build", "hemx-test", "tests/server-wasm", "tests/browser", "examples/counter"]
 
 [workspace.package]
-version = "0.6.0"
+# One version for every Hemx package: they are released together and pin each
+# other exactly, so generated code, runtime and adapter always agree.
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.91"
 license = "MIT"

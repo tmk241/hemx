@@ -1,7 +1,7 @@
 //! The runtime script path can be interpolated into `<script src>`.
 
 use hemplate::Hemplate;
-use hemx_axum::{runtime_js_script_src, RuntimeScript};
+use hemx_axum::{runtime_js_path, RuntimeScript};
 
 #[derive(Hemplate)]
 struct RuntimeScriptPage {
@@ -17,10 +17,7 @@ fn the_runtime_script_is_a_typed_value_a_script_src_accepts() {
     .unwrap();
     assert_eq!(
         html.trim(),
-        format!(
-            r#"<script src="{}" defer></script>"#,
-            runtime_js_script_src()
-        )
+        format!(r#"<script src="{}" defer></script>"#, runtime_js_path())
     );
     assert!(html.contains("/hemx."), "content-addressed path: {html}");
 }

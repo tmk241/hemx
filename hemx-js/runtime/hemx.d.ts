@@ -64,8 +64,10 @@ export interface HemxRuntime {
   readonly runtimeAbiVersion: number;
   roots(): Element[];
   rootOf(node: Element | null): Element | null;
-  applyHtml(html: string, root?: ParentNode | null, title?: string | null): boolean;
-  applyBatch(buffer: ArrayBuffer, root?: ParentNode | null): boolean;
+  /** Throws a TypeError unless `root` is a connected, built `data-hemx-root` element. */
+  applyHtml(html: string, root: Element, title?: string | null): boolean;
+  /** Throws a TypeError unless `root` is a connected, built `data-hemx-root` element. */
+  applyBatch(buffer: ArrayBuffer, root: Element): boolean;
   decodeBatch(buffer: ArrayBuffer): EffectBatch;
 }
 

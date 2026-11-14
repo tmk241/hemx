@@ -113,7 +113,7 @@ pub struct TemplateLocalFact {
 
 pub fn diagnostics_for_heml_file(path: impl AsRef<Path>) -> io::Result<Vec<Diagnostic>> {
     let path = path.as_ref();
-    let source = std::fs::read_to_string(path)?;
+    let source = read_source(path)?;
     diagnostics_for_heml_source(path, source)
 }
 
@@ -139,7 +139,7 @@ pub fn template_context_facts_for_heml_file(
     path: impl AsRef<Path>,
 ) -> io::Result<Option<TemplateContextFacts>> {
     let path = path.as_ref();
-    let source = std::fs::read_to_string(path)?;
+    let source = read_source(path)?;
     template_context_facts_for_heml_source(path, source)
 }
 
@@ -172,6 +172,36 @@ pub fn template_context_facts_for_heml_source(
     }))
 }
 
+/// Preserve the I/O kind and source while attaching the template path.
+fn read_source(path: &Path) -> io::Result<String> {
+    std::fs::read_to_string(path).map_err(|cause| {
+        io::Error::new(
+            cause.kind(),
+            SourceReadError {
+                path: path.to_owned(),
+                cause,
+            },
+        )
+    })
+}
+
+#[derive(Debug)]
+struct SourceReadError {
+    path: PathBuf,
+    cause: io::Error,
+}
+
+impl std::fmt::Display for SourceReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "failed to read {}: {}", self.path.display(), self.cause)
+    }
+}
+impl std::error::Error for SourceReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 fn surface_for_heml_source(path: &Path, source: String) -> io::Result<SurfaceDocument> {
     let doc = build_ast(Arc::new(source)).map_err(|err| parse_error(path, err))?;
     let Some(doc) = doc else {
@@ -184,7 +214,9 @@ fn surface_for_heml_source(path: &Path, source: String) -> io::Result<SurfaceDoc
             forms: Vec::new(),
         });
     };
-    Ok(extract_surface(&doc))
+    let surface = extract_surface(&doc);
+    authoring::validate_rendered_row_keys(path, &doc, &surface)?;
+    Ok(surface)
 }
 
 impl AppBuilder {
@@ -220,7 +252,13 @@ impl AppBuilder {
         self
     }
 
-    pub fn run(self) -> io::Result<()> {
+    pub fn run(mut self) -> io::Result<()> {
+        let manifest =
+            artifact::absolute_path(&self.manifest_dir.clone().unwrap_or_else(manifest_dir))?;
+        self.template_dir = artifact::absolute_path(&manifest.join(&self.template_dir))?;
+        for (path, _) in &mut self.surfaces {
+            *path = artifact::absolute_path(&manifest.join(&*path))?;
+        }
         println!("cargo:rerun-if-changed={}", self.template_dir.display());
 
         let input_paths = collect_input_files(&self.template_dir)?;
@@ -239,7 +277,7 @@ impl AppBuilder {
             );
             let mut failures = Vec::new();
             for path in paths {
-                let source = std::fs::read_to_string(path)?;
+                let source = read_source(path)?;
                 match hemplate_fmt::format_heml(&source, path) {
                     Ok(formatted) if formatted != source => {
                         failures.push(path.display().to_string())
@@ -272,7 +310,7 @@ impl AppBuilder {
             for path in input_paths.iter().filter(|path| {
                 path.extension().and_then(|extension| extension.to_str()) == Some("heml")
             }) {
-                let source = std::fs::read_to_string(path)?;
+                let source = read_source(path)?;
                 let surface = surface_for_heml_source(path, source.clone())?;
                 resources.add_surface(&self.template_dir, path, &surface)?;
                 templates.push((path, source, surface));
@@ -282,11 +320,7 @@ impl AppBuilder {
                 resources.add_surface(&self.template_dir, path, surface)?;
                 // The derive compiles the template file, so its transform must
                 // come from that source. A surface without a file renders nowhere.
-                let source = match std::fs::read_to_string(path) {
-                    Ok(source) => source,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
+                let source = read_source(path)?;
                 if surface_for_heml_source(path, source.clone())? != *surface {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -305,13 +339,12 @@ impl AppBuilder {
                 Some("css" | "scss")
             )
         }) {
-            let source = std::fs::read_to_string(path)?;
+            let source = read_source(path)?;
             resources.add_stylesheet(&self.template_dir, path, &source)?;
         }
 
         // Hemplate resolves transforms only beneath the package's templates/.
         // Reject unsupported inputs before publishing an unusable contract.
-        let manifest = self.manifest_dir.clone().unwrap_or_else(manifest_dir);
         let templates_root = std::path::absolute(manifest.join("templates"))?;
         let templates = templates
             .into_iter()
@@ -537,6 +570,9 @@ mod tests {
             template_context_facts_for_heml_file(&missing).unwrap_err(),
         ] {
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(error.to_string().contains(&missing.display().to_string()));
+            let cause = error.get_ref().unwrap().source().unwrap();
+            assert!(cause.is::<io::Error>());
         }
         let _ = std::fs::remove_dir_all(root);
     }
@@ -626,7 +662,8 @@ mod tests {
                 Path::new("templates"),
                 Path::new("templates/nested/panel.heml"),
                 "save",
-            ),
+            )
+            .unwrap(),
             "nested/panel.heml::save"
         );
 
@@ -642,8 +679,10 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert_eq!(
-            component_ident(root, Path::new("outside.heml")).unwrap(),
-            "outside"
+            component_ident(root, Path::new("outside.heml"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
         );
         assert_eq!(
             data_param_ident("data-hemx-param-item-id"),
@@ -666,8 +705,10 @@ mod tests {
         );
 
         let mut resources = BTreeMap::new();
+        let mut ids = BTreeMap::new();
         let first = insert_resource(
             &mut resources,
+            &mut ids,
             "slot",
             "panel.heml::summary".into(),
             "summary".into(),
@@ -678,6 +719,7 @@ mod tests {
         assert_eq!(
             insert_resource(
                 &mut resources,
+                &mut ids,
                 "slot",
                 "panel.heml::summary".into(),
                 "summary".into(),
@@ -690,6 +732,7 @@ mod tests {
         assert_eq!(
             insert_resource(
                 &mut resources,
+                &mut ids,
                 "slot",
                 "other.heml::summary".into(),
                 "summary".into(),
@@ -823,18 +866,36 @@ mod tests {
             SURFACE_SCHEMA_VERSION,
             EFFECT_BATCH_ABI_VERSION,
             RUNTIME_ABI_VERSION,
-            0,
+            1, // framed fingerprint contract version
+            1,
             11,
-            0,
+            0, // one ordinary slot
             1,
             12,
-            2,
-            14,
-            2,
-            stable_id("form-field", "email"),
-            1,
-            stable_id("form-field", "nickname"),
             0,
+            0, // one handle, no form binding or params
+            1,
+            14,
+            2, // one form, two controls
+            5,
+            101,
+            109,
+            97,
+            105,
+            108,
+            0,
+            1, // email: text, required
+            8,
+            110,
+            105,
+            99,
+            107,
+            110,
+            97,
+            109,
+            101,
+            0,
+            0, // nickname: text
         ];
         assert_eq!(resources.fingerprint_parts(), expected_parts);
 
@@ -917,7 +978,7 @@ mod tests {
         let canonical_syms = resources.syms();
         assert_eq!(
             stable_id("generated-rs", &canonical_generated),
-            3_810_834_957,
+            1_379_375_047,
             "canonical generated Rust changed"
         );
         assert_eq!(
@@ -984,10 +1045,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(
-            error.to_string(),
-            "invalid hemx slot name `123`; expected a Rust identifier"
-        );
+        assert!(error.to_string().contains("invalid_slot.heml: bytes 9..29: invalid hemx slot name `123`; expected a Rust identifier"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1121,16 +1179,17 @@ mod tests {
             r#"<section data-hemx-slot="123"></section>"#.to_owned(),
         )
         .unwrap();
-        assert_eq!(
-            app()
-                .check_format(false)
-                .surface("explicit.heml", explicit_surface)
-                .out_dir(base.join("explicit-out"))
-                .run()
-                .unwrap_err()
-                .to_string(),
-            "invalid hemx slot name `123`; expected a Rust identifier"
-        );
+        let error = app()
+            .check_format(false)
+            .template_dir(&templates)
+            .manifest_dir(&base)
+            .surface(templates.join("explicit.heml"), explicit_surface)
+            .out_dir(base.join("explicit-out"))
+            .run()
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("explicit.heml: bytes 9..29: invalid hemx slot name `123`"));
 
         let ordered = base.join("ordered");
         std::fs::create_dir_all(&ordered).unwrap();
@@ -1255,7 +1314,7 @@ mod tests {
         std::fs::create_dir_all(&templates).unwrap();
         std::fs::write(
             templates.join("todo.heml"),
-            r#"<form class="todo-card" data-hemx-handle="create" data-hemx-form="new_todo"><input name="title" required><select name="labels" multiple><option value="urgent">Urgent</option></select><input name="__h" value="reserved"></form><button data-hemx-handle="delete" data-hemx-param-todo-id="7" data-tooltip="Remove" data-hemx-on="click change">Delete</button><ul data-hemx-slot="todos"></ul>"#,
+            r#"<form class="todo-card" data-hemx-handle="create" data-hemx-form="new_todo"><input name="title" required><select name="labels" multiple><option value="urgent">Urgent</option></select></form><button data-hemx-handle="delete" data-hemx-param-todo-id="7" data-tooltip="Remove" data-hemx-on="click change">Delete</button><ul data-hemx-slot="todos"></ul>"#,
         )
         .unwrap();
         std::fs::write(templates.join("todo.css"), ".todo-card { display: block; }").unwrap();
@@ -1475,10 +1534,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(invalid_form.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(
-            invalid_form.to_string(),
-            "invalid hemx form name `profile-card`; expected a Rust identifier"
-        );
+        assert!(invalid_form.to_string().contains("a.heml: bytes 32..61: invalid hemx form name `profile-card`; expected a Rust identifier"));
 
         std::fs::write(
             &first_template,
@@ -1498,10 +1554,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(form_error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(
-            form_error.to_string(),
-            "duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`"
-        );
+        assert!(form_error.to_string().contains("b.heml: bytes 32..56: duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`"));
 
         std::fs::remove_file(templates.join("b.heml")).unwrap();
         std::fs::write(
@@ -1570,6 +1623,7 @@ mod tests {
         );
         let ast = build_ast(Arc::clone(&source)).unwrap().unwrap();
         let surface = extract_surface(&ast);
+        std::fs::write(&path, source.as_str()).unwrap();
 
         app()
             .check_format(false)
@@ -1688,7 +1742,6 @@ mod tests {
         std::fs::write(
             templates.join("profile.heml"),
             r#"<form data-hemx-handle="save" data-hemx-form="profile">
-                <input type="hidden" name="__h" value="123">
                 <input name="title" required>
                 <template h-if="alternate"><input name="title"></template>
                 <input name="count" type="number" min="1" max="10" step="1">
@@ -1826,9 +1879,9 @@ mod hemx {{
     pub trait GeneratedTarget {{ fn __hemx_resource_id(self) -> ResourceId; }}
     pub trait KeyedPartial {{ fn hemx_key(&self) -> String; }}
     #[derive(Clone, Copy)] pub struct Slot<T>(::std::marker::PhantomData<T>);
-    impl<T> Slot<T> {{ pub const fn new(_: u32) -> Self {{ Self(::std::marker::PhantomData) }} pub const fn id(self) -> ResourceId {{ ResourceId }} pub fn html(self, _: impl ::std::convert::Into<SafeHtml>) -> Effect {{ Effect }} pub fn text(self, _: impl ::std::string::ToString) -> Effect {{ Effect }} pub fn rows_html<O, K, H>(self, _: impl ::std::iter::IntoIterator<Item = O>, _: impl ::std::iter::IntoIterator<Item = (K, H)>) -> Effect {{ Effect }} pub fn rows_delta_html<B, A, K, H>(self, _: impl ::std::iter::IntoIterator<Item = B>, _: impl ::std::iter::IntoIterator<Item = A>, _: impl ::std::iter::IntoIterator<Item = (K, H)>) -> Effect {{ Effect }} }}
+    impl<T> Slot<T> {{ pub const fn new(_: u32) -> Self {{ Self(::std::marker::PhantomData) }} pub const fn id(self) -> ResourceId {{ ResourceId }} pub fn focus(self) -> Effect {{ Effect }} pub fn html(self, _: impl ::std::convert::Into<SafeHtml>) -> Effect {{ Effect }} pub fn text(self, _: impl ::std::string::ToString) -> Effect {{ Effect }} pub fn rows_html<O, K, H>(self, _: impl ::std::iter::IntoIterator<Item = O>, _: impl ::std::iter::IntoIterator<Item = (K, H)>) -> Effect {{ Effect }} pub fn rows_delta_html<B, A, K, H>(self, _: impl ::std::iter::IntoIterator<Item = B>, _: impl ::std::iter::IntoIterator<Item = A>, _: impl ::std::iter::IntoIterator<Item = (K, H)>) -> Effect {{ Effect }} }}
     pub struct KeyedSlot<K, T>(::std::marker::PhantomData<(K, T)>); impl<K, T> Copy for KeyedSlot<K, T> {{}} impl<K, T> Clone for KeyedSlot<K, T> {{ fn clone(&self) -> Self {{ *self }} }}
-    impl<K, T> KeyedSlot<K, T> {{ pub const fn new(_: u32) -> Self {{ Self(::std::marker::PhantomData) }} pub const fn id(self) -> ResourceId {{ ResourceId }} pub fn replace_html(self, _: K, _: impl ::std::convert::Into<SafeHtml>) -> Effect {{ Effect }} pub fn remove(self, _: K) -> Effect {{ Effect }} pub fn move_before(self, _: K, _: K) -> Effect {{ Effect }} pub fn move_to_end(self, _: K) -> Effect {{ Effect }} }}
+    impl<K, T> KeyedSlot<K, T> {{ pub const fn new(_: u32) -> Self {{ Self(::std::marker::PhantomData) }} pub const fn id(self) -> ResourceId {{ ResourceId }} pub fn focus(self, _: K) -> Effect {{ Effect }} pub fn replace_html(self, _: K, _: impl ::std::convert::Into<SafeHtml>) -> Effect {{ Effect }} pub fn remove(self, _: K) -> Effect {{ Effect }} pub fn move_before(self, _: K, _: K) -> Effect {{ Effect }} pub fn move_to_end(self, _: K) -> Effect {{ Effect }} }}
     #[derive(Clone, Copy)] pub struct Handle<T>(::std::marker::PhantomData<T>);
     impl<T> Handle<T> {{ pub const fn new(_: u32) -> Self {{ Self(::std::marker::PhantomData) }} }}
     #[derive(Clone, Copy)] pub struct Form<T>(::std::marker::PhantomData<T>);
@@ -1895,7 +1948,7 @@ fn main() {{
         let template = dir.join("todo.heml");
         std::fs::write(
             &template,
-            r#"<main data-hemx-root="todos"><template h-for="todo in &self.todos"><li data-hemx-slot="todo_row">{+ todo.title +}</li></template></main>"#,
+            r#"<main data-hemx-root="todos"><template h-for="todo in &self.todos"><li data-hemx-slot="todo_row" +data-hemx-key="todo.id">{+ todo.title +}</li></template></main>"#,
         )
         .expect("write template");
 
@@ -2100,7 +2153,7 @@ fn main() {{
         for (case, template, resource, helper) in [
             (
                 "slot",
-                r#"<template h-for="todo in &self.todos"><li data-hemx-slot="todo_row">{+ todo.title +}</li></template>"#,
+                r#"<template h-for="todo in &self.todos"><li data-hemx-slot="todo_row" +data-hemx-key="todo.id">{+ todo.title +}</li></template>"#,
                 "data-hemx-slot=\"todo_row\"",
                 "ui::todo_row",
             ),
@@ -2157,7 +2210,7 @@ fn main() {{
             <main>
                 <ul data-hemx-slot="todos">
                     <template h-for="todo in &self.todos" h-key="todo.id">
-                        <li data-hemx-slot="todo_row">
+                        <li data-hemx-slot="todo_row" +data-hemx-key="todo.id">
                             <template h-for="child in &todo.children" h-key="child.id">
                                 <button data-hemx-handle="delete">Delete</button>
                             </template>
@@ -2373,12 +2426,6 @@ fn main() {{
                 "1s",
             ),
             (
-                "interval",
-                r#"<button data-hemx-handle="save" data-hemx-interval="often">Save</button>"#,
-                "data-hemx-interval",
-                "1s",
-            ),
-            (
                 "history",
                 r#"<form method="get" action="/search" data-hemx-history="append"><input name="q"></form>"#,
                 "data-hemx-history",
@@ -2443,8 +2490,7 @@ fn main() {{
                 "data-hemx-on" => "expected runtime-supported events: `click`, `submit`, `input`, `change`, `keydown`, `dragstart`, `dragover`, or `drop`",
                 "data-hemx-confirm" => "expected a non-empty confirmation message",
                 "data-hemx-sse" => "expected a non-empty same-origin SSE URL",
-                "data-hemx-debounce" | "data-hemx-throttle" | "data-hemx-every"
-                | "data-hemx-interval" => {
+                "data-hemx-debounce" | "data-hemx-throttle" | "data-hemx-every" => {
                     "expected milliseconds like `250`/`250ms` or seconds like `1s`"
                 }
                 _ => panic!("missing expectation for {attr}"),
@@ -2489,36 +2535,25 @@ fn main() {{
 
     #[test]
     fn placement_contracts_fail_closed_with_exact_diagnostics() {
+        const BOOST_EXPECTATION: &str = "expected a real `<a href=...>` link, a GET form, or an element containing them; enhance a POST form with `data-hemx-handle`";
         for (case, template, attr, expectation) in [
             (
-                "nav-button",
-                r#"<button data-hemx-nav="" data-hemx-handle="go">Go</button>"#,
-                "data-hemx-nav",
-                "expected a real `<a href=...>` link so navigation works without JavaScript",
-            ),
-            (
-                "nav-missing-href",
-                r#"<a data-hemx-nav="">Docs</a>"#,
-                "data-hemx-nav",
-                "expected a real `<a href=...>` link so navigation works without JavaScript",
-            ),
-            (
-                "nav-empty-href",
-                r#"<a href="  " data-hemx-nav="">Docs</a>"#,
-                "data-hemx-nav",
-                "expected a real `<a href=...>` link so navigation works without JavaScript",
-            ),
-            (
-                "boost-anchor",
-                r#"<a href="/docs" data-hemx-boost="">Docs</a>"#,
+                "boost-button",
+                r#"<a data-hemx-boost="">Docs</a>"#,
                 "data-hemx-boost",
-                "expected a container around descendant links/forms; use `data-hemx-nav` on anchors or `data-hemx-handle` on forms",
+                BOOST_EXPECTATION,
             ),
             (
-                "boost-form",
-                r#"<form data-hemx-boost=""><input name="q"></form>"#,
+                "boost-empty-href",
+                r#"<a href="  " data-hemx-boost="">Docs</a>"#,
                 "data-hemx-boost",
-                "expected a container around descendant links/forms; use `data-hemx-nav` on anchors or `data-hemx-handle` on forms",
+                BOOST_EXPECTATION,
+            ),
+            (
+                "boost-post-form",
+                r#"<form method="post" action="/save" data-hemx-boost=""><input name="q"></form>"#,
+                "data-hemx-boost",
+                BOOST_EXPECTATION,
             ),
             (
                 "sse-child",
@@ -2535,8 +2570,10 @@ fn main() {{
             std::fs::create_dir_all(&templates).unwrap();
             std::fs::write(&template_path, template).unwrap();
 
-            let error = app().check_format(false)
-                .template_dir(&templates).manifest_dir(&base)
+            let error = app()
+                .check_format(false)
+                .template_dir(&templates)
+                .manifest_dir(&base)
                 .out_dir(&out)
                 .run()
                 .unwrap_err();
@@ -2553,7 +2590,14 @@ fn main() {{
         }
 
         for (case, template) in [
-            ("nav-link", r#"<a href="/docs" data-hemx-nav="">Docs</a>"#),
+            (
+                "boost-link",
+                r#"<a href="/docs" data-hemx-boost="">Docs</a>"#,
+            ),
+            (
+                "boost-get-form",
+                r#"<form action="/search" data-hemx-boost=""><input name="q"></form>"#,
+            ),
             (
                 "boost-container",
                 r#"<nav data-hemx-boost=""><a href="/docs">Docs</a></nav>"#,
@@ -2614,7 +2658,7 @@ fn main() {{
 
     #[test]
     fn compile_time_lowering_preserves_native_interaction_contract() {
-        let source = r#"<main data-hemx-root><a href="/docs">Docs</a><form action="/todos" method="post" data-hemx-handle="create"><label for="title">Title</label><input id="title" name="title" aria-invalid="true" aria-describedby="title-error"><span id="title-error">Required</span><button data-hemx-on="click">Create</button></form><form action="/search" method="get"><input name="q"></form><li data-hemx-slot="row" h-key="7"></li><form data-hemx-handle="own"><input type="hidden" name="__b" value="1"></form></main>"#;
+        let source = r#"<main data-hemx-root><a href="/docs">Docs</a><form action="/todos" method="post" data-hemx-handle="create"><label for="title">Title</label><input id="title" name="title" aria-invalid="true" aria-describedby="title-error"><span id="title-error">Required</span><button data-hemx-on="click">Create</button></form><form action="/search" method="get"><input name="q"></form><li data-hemx-slot="row" data-hemx-key="7"></li><form data-hemx-handle="own"></form></main>"#;
         let path = Path::new("templates/todo.heml");
         let surface = surface_for_heml_source(path, source.to_owned()).unwrap();
         let mut resources = Resources::default();
@@ -2653,16 +2697,47 @@ fn main() {{
         assert!(html.contains(&format!(
             r#"data-hemx-action="{create}"><input type="hidden" name="__h" value="{create}"><input type="hidden" name="__b" value="4242">"#
         )));
-        // only handled forms carry the build; the GET search form does not,
-        // and an authored field is kept rather than duplicated.
+        // Only handled forms carry the build: the GET search form does not,
+        // both handled forms do.
         assert_eq!(html.matches(r#"name="__b""#).count(), 2, "{html}");
         assert_eq!(
             html.matches(r#"name="__b" value="4242""#).count(),
-            1,
+            2,
             "{html}"
         );
         assert!(!html.contains("h-key"));
         assert!(!html.contains("data-hemx-slot") && !html.contains("data-hemx-handle"));
+        // The root names its build in the rendered markup itself.
+        let stamped = html.starts_with(r#"<main data-hemx-root data-hemx-build="4242">"#);
+        assert!(stamped, "{html}");
+    }
+
+    #[test]
+    fn roots_are_static_and_their_build_is_never_authored() {
+        let base = test_dir("hemx-build-root-build-test");
+        let templates = base.join("templates");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&templates).unwrap();
+        let build = |source: &str| {
+            std::fs::write(templates.join("page.heml"), source).unwrap();
+            app()
+                .check_format(false)
+                .template_dir(&templates)
+                .manifest_dir(&base)
+                .out_dir(base.join("out"))
+                .run()
+        };
+        for source in [
+            "<main data-hemx-root data-hemx-build=\"1\"></main>\n",
+            "<main data-hemx-root><p +data-hemx-build=\"self.build\"></p></main>\n",
+            "<main +data-hemx-root=\"self.name\"></main>\n",
+        ] {
+            let error = build(source).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{source}");
+            assert!(error.to_string().contains("page.heml"), "{error}");
+        }
+        build("<main data-hemx-root></main>\n").unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

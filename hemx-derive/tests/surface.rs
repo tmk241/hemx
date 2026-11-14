@@ -16,6 +16,6 @@ fn surface_macro_preserves_inline_module_with_generated_file() {
 }
 
 #[test]
-fn component_macro_preserves_inline_module_without_generated_symbols() {
+fn component_macro_preserves_inline_module_with_empty_generated_symbols() {
     assert_eq!(local_component::EXISTING, 1);
 }

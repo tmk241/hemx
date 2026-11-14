@@ -310,8 +310,11 @@ fn attribute_selector(name: &str, value: &str) -> String {
     format!(r#"[{name}="{escaped}"]"#)
 }
 
+// Text nodes join as the browser joins them (`hel<b>lo</b>` is "hello"); only
+// then is whitespace collapsed.
 fn normalize_text<'a>(text: impl Iterator<Item = &'a str>) -> String {
-    text.flat_map(str::split_whitespace)
+    text.collect::<String>()
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }

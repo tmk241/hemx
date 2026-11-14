@@ -12,7 +12,7 @@ async function observeErrors({ observe, cases, waitFor, pause }) {
       const id = `${transport}-${kind}`;
       const url = `/errors/${id}/${transport === "sse" ? "sse" : kind}`;
       const trigger = transport === "navigate"
-        ? `<a id="trigger" href="${url}" data-hemx-nav>Open</a>`
+        ? `<a id="trigger" href="${url}" data-hemx-boost>Open</a>`
         : `<form action="${url}" method="post" data-hemx-action="7"><button id="trigger">Save</button></form>`;
       const markup = `<main id="owner" data-hemx-root ${transport === "sse" ? `data-hemx-sse="${url}"` : ""}>
         ${trigger}<p id="content" data-hemx-resource="1">initial</p>

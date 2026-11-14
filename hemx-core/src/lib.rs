@@ -14,7 +14,7 @@ pub const RUNTIME_ABI_VERSION: u32 = 3;
 mod fold;
 mod rows;
 mod wire;
-pub use fold::{fold_batches, fold_run, folds_into};
+pub use fold::{fold_batches, fold_run, folds_into, Coalesced, FoldRun};
 pub use rows::{order_hash, row_steps, RowStep};
 pub use wire::{WireError, MAX_BATCH_BYTES, MAX_EFFECTS, MAX_FIELD_BYTES, MAX_ROW_KEYS};
 
@@ -117,7 +117,22 @@ pub enum HistoryMode {
     Replace,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+/// Markup the application has explicitly trusted ([`SafeHtml::trusted`]).
+///
+/// It serializes, but deliberately does not deserialize: decoding arbitrary
+/// input into trusted markup would bypass that decision. Canonical wire bytes
+/// are decoded by [`EffectBatch::from_wire`], which is a trusted transport.
+///
+/// ```
+/// fn decodes<T: serde::de::DeserializeOwned>() {}
+/// decodes::<hemx_core::ResourceRef>(); // plain metadata decodes
+/// ```
+///
+/// ```compile_fail
+/// fn decodes<T: serde::de::DeserializeOwned>() {}
+/// decodes::<hemx_core::SafeHtml>();
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize)]
 pub struct SafeHtml(String);
 
 impl SafeHtml {
@@ -167,8 +182,10 @@ impl core::fmt::Display for SafeHtml {
 
 /// HTML rendered from the lowered templates of one build.
 ///
-/// Only generated rendering constructs it, so the markup already carries its
-/// final Hemx markers and a page response can stamp the matching build.
+/// Generated rendering constructs it, so the markup carries its final Hemx
+/// markers, including each root's `data-hemx-build`. Its constructor is public
+/// only because generated code lives in the application crate; like
+/// [`SafeHtml::trusted`], calling it asserts trust and is not checked.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Html {
     html: SafeHtml,
@@ -448,7 +465,7 @@ pub enum FormControlKind {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub enum Effect {
     Patch {
         target: ResourceRef,
@@ -610,6 +627,14 @@ impl<T> Slot<T> {
         self.id
     }
 
+    /// Focus this slot without suppressing scrolling.
+    pub fn focus(self) -> Effect {
+        Effect::Focus {
+            target: ResourceRef::unscoped(self.id),
+            prevent_scroll: false,
+        }
+    }
+
     /// Declare this collection's complete key order plus the elements of rows
     /// that are new or changed. Keys left out of `order` are removed.
     pub fn rows_html<O, K, H>(
@@ -726,6 +751,14 @@ where
         self.id
     }
 
+    /// Focus the row identified by `key` without suppressing scrolling.
+    pub fn focus(self, key: K) -> Effect {
+        Effect::Focus {
+            target: ResourceRef::scoped(self.id, ScopeKey::KeyValue(key.to_string())),
+            prevent_scroll: false,
+        }
+    }
+
     /// Patch this keyed slot with escaped text, not interpreted markup.
     pub fn replace_text(self, key: K, value: T) -> Effect
     where
@@ -804,6 +837,15 @@ impl core::fmt::Display for FormError {
 }
 
 impl core::error::Error for FormError {}
+
+/// Decode an optional form field. An absent control and one submitted empty
+/// (an optional number, date or text field left blank) are both `None`.
+pub fn optional_form_value<T: FormValue>(value: Option<&str>) -> Result<Option<T>, String> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(value) => T::parse_form_value(value).map(Some),
+    }
+}
 
 pub trait FormValue: Sized {
     fn parse_form_value(value: &str) -> Result<Self, String>;
@@ -889,10 +931,73 @@ impl<T> Form<T> {
     }
 }
 
-pub fn navigate(url: impl Into<String>) -> Effect {
-    push(url)
+/// Whether `url` can be the target of an [`Effect::Visit`]:
+///
+/// - a path on the page's origin, such as `/items/7?tab=2#top`; or
+/// - an absolute `http:` or `https:` URL whose authority is an ASCII host name
+///   (letters, digits, `-`, `.`) or a bracketed IPv6 address, optionally with
+///   a port from 0 to 65535, and no credentials.
+///
+/// Relative references, `//host`, other schemes, backslashes, control
+/// characters, whitespace and U+FEFF are rejected anywhere. The browser
+/// runtime applies exactly this rule when decoding, so an accepted URL is one
+/// that both it and a native redirect resolve the same way. Encoding and
+/// decoding a batch reject a Visit to anything else.
+pub fn is_visit_url(url: &str) -> bool {
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}' || c == '\\')
+    {
+        return false;
+    }
+    if let Some(path) = url.strip_prefix('/') {
+        return !path.starts_with('/');
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => match bracketed.split_once(']') {
+            Some((address, port)) => {
+                let ipv6 = address.contains(':')
+                    && address
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b':' | b'.'));
+                if !ipv6 {
+                    return false;
+                }
+                (address, port)
+            }
+            None => return false,
+        },
+        None => {
+            let end = authority.find(':').unwrap_or(authority.len());
+            let host = &authority[..end];
+            let name = host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'));
+            if !name {
+                return false;
+            }
+            (host, &authority[end..])
+        }
+    };
+    let port_ok = match port.strip_prefix(':') {
+        None => port.is_empty(),
+        Some(digits) => {
+            (1..=5).contains(&digits.len())
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+                && digits.parse::<u32>().is_ok_and(|port| port <= 65_535)
+        }
+    };
+    !host.is_empty() && port_ok
 }
 
+/// Navigate to `url` with a new history entry.
 pub fn push(url: impl Into<String>) -> Effect {
     Effect::Visit {
         url: url.into(),
@@ -900,14 +1005,8 @@ pub fn push(url: impl Into<String>) -> Effect {
     }
 }
 
+/// Navigate to `url` in place of the current history entry (a redirect).
 pub fn replace(url: impl Into<String>) -> Effect {
-    Effect::Visit {
-        url: url.into(),
-        history: HistoryMode::Replace,
-    }
-}
-
-pub fn redirect(url: impl Into<String>) -> Effect {
     Effect::Visit {
         url: url.into(),
         history: HistoryMode::Replace,

@@ -52,7 +52,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
       return { overAccepted, text: transfer.getData("text/plain"), entries: w.observed.requests[0].entries };
     });
 
-  const pageOne = '<nav data-hemx-slot="nav">one</nav><a id="go" href="/page-two" data-hemx-nav>Go</a><section data-hemx-slot="content"><p id="content">page one</p></section>';
+  const pageOne = '<nav data-hemx-slot="nav">one</nav><a id="go" href="/page-two" data-hemx-boost>Go</a><section data-hemx-slot="content"><p id="content">page one</p></section>';
   await observe("runtime-page-swap", root(pageOne), async (w, d) => {
     const history = w.history.length;
     d.querySelector("#go").click();
@@ -76,7 +76,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     w.pageRequests = [];
     const page = (nav, content, title) => new Response(
       `<!doctype html><main data-hemx-root><nav data-hemx-slot="nav">${nav}</nav><section data-hemx-slot="content"><p id="content">${content}</p></section></main>`,
-      { headers: { "Content-Type": "text/html", "X-Hemx-Title": title } });
+      { headers: { "Content-Type": "text/html", "X-Hemx-Title": title, "X-Hemx-Fingerprint": "0" } });
     w.fetch = async (url, options) => {
       w.pageRequests.push({ url: String(url), headers: options.headers, credentials: options.credentials });
       return new URL(url, w.location.href).pathname === "/page-two"
@@ -86,9 +86,9 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
 
   const escapes = ["ctrl", "blank", "download", "external", "prevented", "plain"];
   await observe("runtime-native-navigation", root(
-    '<a id="ctrl" href="/x" data-hemx-nav>c</a><a id="blank" href="/x" target="_blank" data-hemx-nav>b</a>' +
-    '<a id="download" href="/x" download data-hemx-nav>d</a><a id="external" href="https://example.invalid/x" data-hemx-nav>e</a>' +
-    '<a id="prevented" href="/x" data-hemx-nav>p</a><a id="plain" href="/plain" data-hemx-nav>n</a>'), async (w, d) => {
+    '<a id="ctrl" href="/x" data-hemx-boost>c</a><a id="blank" href="/x" target="_blank" data-hemx-boost>b</a>' +
+    '<a id="download" href="/x" download data-hemx-boost>d</a><a id="external" href="https://example.invalid/x" data-hemx-boost>e</a>' +
+    '<a id="prevented" href="/x" data-hemx-boost>p</a><a id="plain" href="/plain" data-hemx-boost>n</a>'), async (w, d) => {
     const handled = {};
     // Runs after the root listener; records its decision, then stops any
     // native navigation so the fixture document remains under test.
@@ -134,19 +134,247 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     });
   }
 
-  await observe("runtime-popstate-fallback", root('<p id="content">initial</p>'), async (w, d) => {
-    const requests = w.fallbackRequests; // The reloaded document has a new global.
+  // History entries the runtime did not create (application state, fragment
+  // links) stay native: going back to one neither refetches nor reloads.
+  await observe("runtime-popstate-foreign", root('<p id="content">initial</p>'), async (w, d) => {
     w.history.pushState(null, "", "/elsewhere");
     w.history.back();
-    // The unsnapshotted entry cannot be restored and the response is not
-    // applicable; the runtime must reload rather than show stale UI.
+    await waitFor(() => w.location.pathname === "/frame", "history back");
+    await pause(150); // A refetch or reload would start in this window.
+    return { sameDocument: w.document === d, content: d.querySelector("#content").textContent, requests: w.fallbackRequests };
+  }, "0", w => {
+    w.fallbackRequests = [];
+    w.fetch = async url => { w.fallbackRequests.push(String(url)); return new Response("", { status: 204 }); };
+  });
+
+  // An entry whose mark is gone (some engines drop it) but which shows another
+  // page than the document does is refetched into the root that navigated last.
+  await observe("runtime-popstate-unmarked", root('<a id="go" href="/page-two" data-hemx-boost>Go</a><div data-hemx-slot="content"><p id="text">one</p></div>'), async (w, d) => {
+    d.querySelector("#go").click();
+    await waitFor(() => w.location.pathname === "/page-two" && d.querySelector("#text").textContent === "two", "navigation");
+    w.history.back();
+    await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched", "first refetch");
+    w.history.replaceState(null, "");
+    w.history.forward();
+    await waitFor(() => w.location.pathname === "/page-two" && d.querySelector("#text").textContent === "two", "forward refetch");
+    w.history.back();
+    await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched", "unmarked refetch");
+    return { requests: w.unmarkedRequests, diagnostics: w.observed.diagnostics };
+  }, "0", w => {
+    w.unmarkedRequests = [];
+    const page = text => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+      { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+    w.fetch = async url => {
+      const path = new URL(url, w.location.href).pathname;
+      w.unmarkedRequests.push(path);
+      return page(path === "/page-two" ? "two" : "one, refetched");
+    };
+  });
+
+  // A Hemx entry whose root cannot be found again is an ordinary reload,
+  // never a refetch into some other root.
+  await observe("runtime-popstate-fallback", root('<p id="content">initial</p>'), async (w, d) => {
+    const requests = w.fallbackRequests; // The reloaded document has a new global.
+    w.history.replaceState({ hemx: true, root: { id: "gone" } }, "");
+    w.history.pushState(null, "", "/elsewhere");
+    w.history.back();
     await waitFor(() => w.document !== d && w.document.readyState === "complete", "document reload");
     return { reloaded: true, path: w.location.pathname, requests };
   }, "0", w => {
     w.fallbackRequests = [];
+    w.fetch = async url => { w.fallbackRequests.push(String(url)); return new Response("", { status: 204 }); };
+  });
+
+  // data-hemx-boost on a link, a GET form or an element around them opts them
+  // into partial navigation; data-hemx-history only picks push or replace.
+  await observe("runtime-boost", root(
+    '<nav data-hemx-boost data-hemx-history="replace"><a id="boosted" href="/boosted">b</a>' +
+    '<form id="search" action="/found"><input name="q" value="x"><button id="find">Find</button></form></nav>' +
+    '<a id="plain" href="/x">p</a><a id="history-only" href="/y" data-hemx-history="push">h</a>'), async (w, d) => {
+    // Runs after the root listener: records its decision, then keeps the
+    // fixture document by stopping the native navigation.
+    const handled = {};
+    const decide = event => { handled[event.target.id] = event.defaultPrevented; event.preventDefault(); };
+    w.addEventListener("click", decide);
+    for (const id of ["plain", "history-only"]) {
+      d.querySelector(`#${id}`).dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+    }
+    w.removeEventListener("click", decide);
+    const length = w.history.length;
+    d.querySelector("#boosted").click();
+    await waitFor(() => w.location.pathname === "/boosted", "boosted link");
+    d.querySelector("#find").click();
+    await waitFor(() => w.location.pathname === "/found", "boosted GET form");
+    return { handled, historyDelta: w.history.length - length,
+      requests: w.observed.requests.map(request => new URL(request.url, w.location.href).pathname + new URL(request.url, w.location.href).search),
+      diagnostics: w.observed.diagnostics };
+  });
+
+  // Boost on the link or GET form itself is enough; without history it pushes.
+  await observe("runtime-boost-self", root('<a id="self" href="/self" data-hemx-boost>s</a><form action="/self-found" data-hemx-boost><input name="q" value="y"><button id="find">Find</button></form>'), async (w, d) => {
+    const length = w.history.length;
+    d.querySelector("#self").click();
+    await waitFor(() => w.location.pathname === "/self", "self-boosted link");
+    d.querySelector("#find").click();
+    await waitFor(() => w.location.pathname === "/self-found", "self-boosted GET form");
+    // Pushed entries: going back returns to the previous page, not past it.
+    w.history.back();
+    await waitFor(() => w.location.pathname !== "/self-found", "history back");
+    const back = w.location.pathname;
+    return { historyGrew: w.history.length > length, back,
+      requests: w.observed.requests.map(request => new URL(request.url, w.location.href).pathname + new URL(request.url, w.location.href).search),
+      diagnostics: w.observed.diagnostics };
+  });
+
+  // History alone does not enhance a GET form.
+  await observe("runtime-history-only-form", root('<form action="/native-get" data-hemx-history="replace"><button id="go">Go</button></form>'), async (w, d) => {
+    let unloading = false;
+    w.addEventListener("beforeunload", () => { unloading = true; });
+    const requests = w.observed.requests;
+    d.querySelector("#go").click();
+    await waitFor(() => unloading, "native GET");
+    return { unloading, requests: requests.length };
+  });
+
+  // Boost never turns an ordinary POST form into a Hemx request.
+  await observe("runtime-boost-post", root('<div data-hemx-boost><form id="save" method="post" action="/saved-natively"><button id="submit">Save</button></form></div>'), async (w, d) => {
+    let unloading = false;
+    w.addEventListener("beforeunload", () => { unloading = true; });
+    const requests = w.observed.requests;
+    d.querySelector("#submit").click();
+    await waitFor(() => unloading, "native POST");
+    return { unloading, requests: requests.length };
+  });
+
+  // A built root never applies a page that names no build: the browser
+  // navigates to it instead.
+  await observe("runtime-nav-unbuilt", root('<a id="go" href="/not-hemx" data-hemx-boost>Go</a><div data-hemx-slot="content"><p id="text">mine</p></div>'), async (w, d) => {
+    let unloading = false;
+    w.addEventListener("beforeunload", () => { unloading = true; });
+    const text = () => d.querySelector("#text")?.textContent ?? null;
+    // The frame navigates away; keep what is read from it before that.
+    const requests = w.unbuiltRequests;
+    d.querySelector("#go").click();
+    await waitFor(() => unloading, "native navigation");
+    return { unloading, text: text(), requests };
+  }, "0", w => {
+    w.unbuiltRequests = [];
     w.fetch = async url => {
-      w.fallbackRequests.push(String(url));
-      return new Response("not a Hemx response", { headers: { "Content-Type": "text/plain" } });
+      w.unbuiltRequests.push(new URL(url, w.location.href).pathname);
+      return new Response('<main data-hemx-root><div data-hemx-slot="content"><p id="text">foreign</p></div></main>', { headers: { "Content-Type": "text/html" } });
+    };
+  });
+
+  // A later navigation of the root wins, even when the earlier response
+  // arrives afterwards and the transport ignores the abort: the earlier one
+  // applies no content, history entry (204) or native fallback (no build).
+  for (const slow of ["html", "body", "empty", "unbuilt"]) {
+    await observe(`runtime-nav-supersede-${slow}`, root('<a id="slow" href="/slow" data-hemx-boost>Slow</a><a id="fast" href="/fast" data-hemx-boost>Fast</a><div data-hemx-slot="content"><p id="text">start</p></div>'), async (w, d) => {
+      let unloading = false;
+      w.addEventListener("beforeunload", () => { unloading = true; });
+      const length = w.history.length;
+      d.querySelector("#slow").click();
+      await waitFor(() => w.navSignals.slow, "slow request");
+      d.querySelector("#fast").click();
+      await waitFor(() => d.querySelector("#text").textContent === "fast", "fast page");
+      w.releaseSlow();
+      await pause(150);
+      return { text: d.querySelector("#text").textContent, path: w.location.pathname, historyDelta: w.history.length - length,
+        unloading, slowAborted: w.navSignals.slow.aborted, diagnostics: w.observed.diagnostics };
+    }, "0", w => {
+      w.navSignals = {};
+      const gate = new Promise(resolve => { w.releaseSlow = resolve; });
+      const page = (text, headers) => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+        { headers: { "Content-Type": "text/html", ...headers } });
+      w.fetch = async (url, options) => {
+        const name = new URL(url, w.location.href).pathname.slice(1);
+        w.navSignals[name] = options.signal;
+        if (name !== "slow") return page(name, { "X-Hemx-Fingerprint": "0" });
+        if (slow === "body") {
+          // Headers arrive at once; the body only after the newer navigation.
+          const text = new w.TextEncoder().encode(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">slow</p></div></main>`);
+          const body = new w.ReadableStream({ async pull(controller) { await gate; controller.enqueue(text); controller.close(); } });
+          return new w.Response(body, { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+        }
+        await gate;
+        if (slow === "empty") return new Response(null, { status: 204 });
+        return page(name, slow === "html" ? { "X-Hemx-Fingerprint": "0" } : {});
+      };
+    });
+  }
+
+  // Application history state survives, and its entry still returns to the
+  // root that navigated away from it.
+  await observe("runtime-popstate-app-state", root('<a id="go" href="/two" data-hemx-boost>Go</a><div data-hemx-slot="content"><p id="text">one</p></div>'), async (w, d) => {
+    // WebKit drops the replaced state of a new iframe's first entry once an
+    // earlier, removed fixture frame left history entries behind; measure that
+    // here, so the assertion asks only what this engine can keep.
+    w.history.replaceState({ probe: 1 }, "");
+    w.history.pushState(null, "", "/probe");
+    await new Promise(resolve => { w.addEventListener("popstate", resolve, { once: true }); w.history.back(); });
+    const keepsFirstEntryState = JSON.stringify(w.history.state) === '{"probe":1}';
+    w.history.replaceState({ app: 1 }, "");
+    d.querySelector("#go").click();
+    await waitFor(() => w.location.pathname === "/two" && d.querySelector("#text").textContent === "two", "navigation");
+    w.history.back();
+    await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched", "history refetch");
+    return { keepsFirstEntryState, state: w.history.state, diagnostics: w.observed.diagnostics };
+  }, "0", w => {
+    const page = text => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+      { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+    w.fetch = async url => page(new URL(url, w.location.href).pathname === "/two" ? "two" : "one, refetched");
+  });
+
+  // A link's effective target includes the document's <base target>.
+  await observe("runtime-base-target", root('<a id="inherits" href="/x" data-hemx-boost>i</a><a id="self" href="/y" target="_self" data-hemx-boost>s</a>'), async (w, d) => {
+    const handled = {};
+    w.addEventListener("click", event => { handled[event.target.id] = event.defaultPrevented; event.preventDefault(); });
+    for (const id of ["inherits", "self"]) {
+      d.querySelector(`#${id}`).dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+    }
+    await waitFor(() => w.observed.requests.length === 1, "self navigation").catch(() => {});
+    return { handled, requests: w.observed.requests.map(request => new URL(request.url, w.location.href).pathname) };
+  }, "0", (w, d) => {
+    const base = d.createElement("base");
+    base.setAttribute("target", "_blank");
+    d.head.prepend(base);
+  });
+
+  // Hiding the page cancels its request; the one queued behind it never starts.
+  await observe("runtime-pagehide-queue", root('<button id="act" type="button" data-hemx-action="5" data-hemx-policy="queue">Save</button>'), async (w, d) => {
+    const button = d.querySelector("#act");
+    button.click();
+    button.click();
+    await waitFor(() => w.queueRequests === 1, "first request");
+    w.dispatchEvent(new w.PageTransitionEvent("pagehide", { persisted: true }));
+    await waitFor(() => !button.hasAttribute("aria-busy"), "page-hide abort");
+    await pause(150); // The queued request would start in this window.
+    return { requests: w.queueRequests, diagnostics: w.observed.diagnostics };
+  }, "0", w => {
+    w.queueRequests = 0;
+    w.fetch = (url, options) => new Promise((_, reject) => {
+      w.queueRequests += 1;
+      options.signal.addEventListener("abort", () => reject(options.signal.reason));
+    });
+  });
+
+  // Back refetches into the root that made the entry, not the first root.
+  const second = '<section id="second" data-hemx-root data-hemx-build="0"><a id="go" href="/second-two" data-hemx-boost>Go</a><div data-hemx-slot="content"><p id="text">second one</p></div></section>';
+  await observe("runtime-popstate-root", root('<p id="first">first</p>') + second, async (w, d) => {
+    d.querySelector("#go").click();
+    await waitFor(() => w.location.pathname === "/second-two", "second root navigation");
+    w.history.back();
+    await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text")?.textContent === "second one, refetched", "refetch into the second root");
+    return { first: d.querySelector("#first")?.textContent ?? null, state: w.history.state, requests: w.rootRequests, diagnostics: w.observed.diagnostics };
+  }, "0", w => {
+    w.rootRequests = [];
+    const page = text => new Response(
+      `<section id="second" data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></section>`,
+      { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+    w.fetch = async url => {
+      const path = new URL(url, w.location.href).pathname;
+      w.rootRequests.push(path);
+      return page(path === "/second-two" ? "second two" : "second one, refetched");
     };
   });
 }

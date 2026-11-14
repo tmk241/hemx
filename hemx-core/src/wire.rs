@@ -1,12 +1,6 @@
 use super::*;
 
 impl EffectBatch {
-    /// The versioned hemx codec is the sole public `EffectBatch` wire API.
-    /// ```compile_fail
-    /// use hemx_core::IntoEffect;
-    /// let batch = ().into_batch(hemx_core::BuildFingerprint(1));
-    /// let _ = batch.to_postcard();
-    /// ```
     /// Return the exact wire size, without validating the ABI or budgets.
     ///
     /// [`Self::to_wire`] validates before allocating or emitting output.
@@ -58,6 +52,9 @@ pub enum WireError {
     /// A row declaration repeats a key, or a Rows declaration supplies a row
     /// outside its order.
     InvalidRows,
+    /// A Visit names neither a path on this origin nor an HTTP(S) URL (see
+    /// [`crate::is_visit_url`]).
+    InvalidUrl,
 }
 
 impl core::fmt::Display for WireError {
@@ -75,6 +72,9 @@ impl core::fmt::Display for WireError {
             Self::TooManyRowKeys => "hemx row declaration exceeds 65536 keys or steps",
             Self::InvalidRows => {
                 "hemx row declaration repeats a key or supplies a row outside its order"
+            }
+            Self::InvalidUrl => {
+                "hemx Visit URL is neither a path on this origin nor an HTTP(S) URL"
             }
         })
     }
@@ -113,6 +113,9 @@ fn validate_ref(reference: &ResourceRef) -> Result<(), WireError> {
 fn validate_rows(order: &[String], rows: &[(String, SafeHtml)]) -> Result<(), WireError> {
     if order.len() > MAX_ROW_KEYS {
         return Err(WireError::TooManyRowKeys);
+    }
+    if rows.len() > order.len() {
+        return Err(WireError::InvalidRows);
     }
     // Sorted slices rather than tree sets: this runs for every encoded batch,
     // and an order can hold tens of thousands of keys.
@@ -240,7 +243,12 @@ pub(crate) fn validate_batch(batch: &EffectBatch) -> Result<usize, WireError> {
             Effect::Focus { target, .. } | Effect::Scroll { target, .. } => {
                 validate_ref(target)?;
             }
-            Effect::Visit { url, .. } => validate_field(url.len())?,
+            Effect::Visit { url, .. } => {
+                validate_field(url.len())?;
+                if !crate::is_visit_url(url) {
+                    return Err(WireError::InvalidUrl);
+                }
+            }
             Effect::Dispatch { event, payload } => {
                 validate_field(event.len())?;
                 validate_field(payload.len())?;
@@ -625,7 +633,10 @@ fn read_effect(reader: &mut WireReader<'_>) -> Result<Effect, WireError> {
             },
         }),
         4 => Ok(Effect::Visit {
-            url: reader.read_str()?.to_string(),
+            url: match reader.read_str()? {
+                url if crate::is_visit_url(url) => url.to_string(),
+                _ => return Err(WireError::InvalidUrl),
+            },
             history: match reader.read_u8()? {
                 0 => HistoryMode::Push,
                 1 => HistoryMode::Replace,

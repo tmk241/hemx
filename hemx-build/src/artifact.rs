@@ -12,6 +12,7 @@ pub(super) fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    ids: BTreeMap<(&'static str, u32), String>,
     pub(super) slots: BTreeMap<String, Resource>,
     pub(super) handles: BTreeMap<String, Resource>,
     pub(super) handle_forms: BTreeMap<String, String>,
@@ -53,7 +54,7 @@ pub(super) struct FormResource {
     pub(super) controls: Vec<GeneratedControl>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct GeneratedControl {
     pub(super) name: String,
     pub(super) kind: ControlKind,
@@ -89,6 +90,8 @@ impl Resources {
                 continue;
             };
 
+            crate::authoring::reject_key_without_loop(path, &node.attrs)?;
+            crate::authoring::reject_invalid_resource_names(path, &node.attrs)?;
             reject_selector_target_attrs(path, &node.attrs)?;
             reject_unknown_hemx_attrs(path, &node.attrs)?;
             reject_dynamic_resource_attrs(path, &node.attrs)?;
@@ -98,14 +101,14 @@ impl Resources {
 
             if let Some(class_attr) = static_attr(&node.attrs, "class") {
                 for token in class_tokens(&class_attr) {
-                    let canonical = canonical_symbol(root, path, token);
+                    let canonical = canonical_symbol(root, path, token)?;
                     self.insert_class(canonical, token.to_owned(), component.clone())?;
                 }
             }
 
             if let Some(on_attr) = static_attr(&node.attrs, "data-hemx-on") {
                 for event in event_tokens(&on_attr) {
-                    let canonical = canonical_symbol(root, path, event);
+                    let canonical = canonical_symbol(root, path, event)?;
                     self.insert_event(canonical, event.to_owned(), component.clone());
                 }
             }
@@ -113,35 +116,41 @@ impl Resources {
             if let Some(name) = static_attr(&node.attrs, "data-hemx-slot") {
                 reject_unkeyed_loop(surface, node.scope, path, "slot", &name)?;
                 let role = if is_inside_keyed_for(surface, node.scope)
+                    || keyed_loop_expr(&node.attrs).is_some()
                     || node.attrs.iter().any(|attr| attr.name == "data-hemx-key")
                 {
                     SlotRole::Row
                 } else {
                     SlotRole::Slot
                 };
-                let canonical = canonical_symbol(root, path, &name);
+                let canonical = canonical_symbol(root, path, &name)?;
                 self.insert_slot(canonical, name, component.clone(), role)?;
             }
             if let Some(name) = static_attr(&node.attrs, "data-hemx-collection") {
                 // A collection may repeat under separate roots, even in an unkeyed loop.
                 // Runtime root ownership and destination uniqueness decide addressability.
-                let canonical = canonical_symbol(root, path, &name);
+                let canonical = canonical_symbol(root, path, &name)?;
                 self.insert_slot(canonical, name, component.clone(), SlotRole::Collection)?;
             }
 
             if let Some(name) = static_attr(&node.attrs, "data-hemx-handle") {
                 reject_unkeyed_loop(surface, node.scope, path, "handle", &name)?;
-                let canonical = canonical_symbol(root, path, &name);
+                let canonical = canonical_symbol(root, path, &name)?;
                 self.insert_handle(canonical, name.clone(), component.clone())?;
                 self.insert_handle_params(&name, &node.attrs)?;
-
-                if tag == "form" {
-                    let form_name =
-                        static_attr(&node.attrs, "data-hemx-form").unwrap_or_else(|| name.clone());
-                    let controls = surface
-                        .forms
-                        .iter()
-                        .find(|form| form.node == node.id)
+            }
+            // Form resources describe controls independently of whether the form
+            // has a Hemx handler (ordinary native forms can bind a form model).
+            if tag == "form" {
+                let handle = static_attr(&node.attrs, "data-hemx-handle");
+                let form_name =
+                    static_attr(&node.attrs, "data-hemx-form").or_else(|| handle.clone());
+                if let Some(form_name) = form_name {
+                    let form = surface.forms.iter().find(|form| form.node == node.id);
+                    if handle.is_some() {
+                        crate::authoring::reject_reserved_form_controls(path, node, form)?;
+                    }
+                    let controls = form
                         .map(|form| {
                             form.controls
                                 .iter()
@@ -154,15 +163,26 @@ impl Resources {
                         })
                         .unwrap_or_default();
                     self.insert_form(
-                        canonical_symbol(root, path, &form_name),
+                        canonical_symbol(root, path, &form_name)?,
                         form_name.clone(),
                         component.clone(),
                         controls,
-                    )?;
-                    if let (Some(handle_ident), Some(form_ident)) =
-                        (rust_ident(&name), rust_ident(&form_name))
-                    {
-                        self.handle_forms.insert(handle_ident, form_ident);
+                    )
+                    .map_err(|error| {
+                        let attr = node
+                            .attrs
+                            .iter()
+                            .find(|attr| attr.name == "data-hemx-form")
+                            .or_else(|| {
+                                node.attrs
+                                    .iter()
+                                    .find(|attr| attr.name == "data-hemx-handle")
+                            })
+                            .expect("named form");
+                        crate::authoring::attribute_error(path, attr, error)
+                    })?;
+                    if let Some(handle) = handle {
+                        self.handle_forms.insert(handle, form_name);
                     }
                 }
             }
@@ -189,7 +209,14 @@ impl Resources {
                 ));
             }
         }
-        let slot = insert_resource(&mut self.slots, "slot", symbol, name, component)?;
+        let slot = insert_resource(
+            &mut self.slots,
+            &mut self.ids,
+            "slot",
+            symbol,
+            name,
+            component,
+        )?;
         slot.role = role;
         Ok(())
     }
@@ -200,7 +227,15 @@ impl Resources {
         name: String,
         component: String,
     ) -> io::Result<()> {
-        insert_resource(&mut self.handles, "handle", symbol, name, component).map(|_| ())
+        insert_resource(
+            &mut self.handles,
+            &mut self.ids,
+            "handle",
+            symbol,
+            name,
+            component,
+        )
+        .map(|_| ())
     }
 
     pub(super) fn insert_class(
@@ -282,17 +317,49 @@ impl Resources {
         component: String,
         controls: Vec<GeneratedControl>,
     ) -> io::Result<()> {
-        let controls = controls
-            .into_iter()
-            .filter(|control| control.name != "__h" && control.name != "__b")
-            .collect();
         let resource = make_resource("form", symbol, name, component)?;
+        check_resource_id(&mut self.ids, "form", &resource)?;
+        // Form metadata constants share the forms namespace with form values.
+        let emitted = |ident: &str| {
+            [
+                ident.to_owned(),
+                format!("{}_FIELDS", ident.to_ascii_uppercase()),
+                format!("{}_CONTRACT", ident.to_ascii_uppercase()),
+            ]
+        };
+        for existing in self.forms.values().filter(|form| {
+            form.resource.component == resource.component && form.resource.symbol != resource.symbol
+        }) {
+            if let Some(name) = emitted(&resource.ident)
+                .iter()
+                .find(|name| emitted(&existing.resource.ident).contains(name))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "generated form item `{name}` collides for `{}` and `{}`",
+                        existing.resource.symbol, resource.symbol
+                    ),
+                ));
+            }
+        }
         match self.forms.get(&resource.ident) {
             Some(existing) if existing.resource.symbol != resource.symbol => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "duplicate generated identifier `{}` for `{}` and `{}`",
                     resource.ident, existing.resource.symbol, resource.symbol
+                ),
+            )),
+            // One form may render more than once, but always with one contract:
+            // the generated model and the fingerprint describe a single set.
+            Some(existing) if existing.controls != controls => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "form `{}` is declared more than once with different controls ({} and {}); give each its own name or render the same controls",
+                    resource.symbol,
+                    control_list(&existing.controls),
+                    control_list(&controls)
                 ),
             )),
             Some(_) => Ok(()),
@@ -312,7 +379,7 @@ impl Resources {
     ) -> io::Result<()> {
         let component = component_ident(root, path)?;
         for token in stylesheet_class_tokens(source) {
-            let canonical = canonical_symbol(root, path, token);
+            let canonical = canonical_symbol(root, path, token)?;
             self.insert_class(canonical, token.to_owned(), component.clone())?;
         }
         Ok(())
@@ -391,6 +458,7 @@ impl Resources {
 {inner}#[allow(dead_code)]
 {inner}impl<T> SlotTarget<T> {{
 {inner}    const fn new(slot: ::hemx::advanced::Slot<T>) -> Self {{ Self {{ slot }} }}
+{inner}    pub fn focus(self) -> ::hemx::advanced::Effect {{ self.slot.focus() }}
 {inner}    pub fn text(self, __hemx_value: impl ::std::string::ToString) -> ::hemx::advanced::Effect {{ self.slot.text(__hemx_value) }}
 {inner}    pub fn set(self, __hemx_value: impl ::std::string::ToString) -> ::hemx::advanced::Effect {{ self.slot.text(__hemx_value) }}
 {inner}    pub fn put(self, __hemx_view: &impl ::hemplate::Hemplate) -> ::hemx::advanced::Effect {{ super::put(self.slot, __hemx_view) }}
@@ -404,6 +472,9 @@ impl Resources {
 {inner}#[allow(dead_code)]
 {inner}impl<K: ::std::string::ToString, T> KeyedSlotTarget<K, T> {{
 {inner}    const fn new(slot: ::hemx::advanced::KeyedSlot<K, T>) -> Self {{ Self {{ slot }} }}
+{inner}}}
+{inner}impl<T> KeyedSlotTarget<::std::string::String, T> {{
+{inner}    pub fn focus(self, __hemx_key: impl ::std::string::ToString) -> ::hemx::advanced::Effect {{ self.slot.focus(__hemx_key.to_string()) }}
 {inner}}}
 {inner}impl<K: ::std::string::ToString, T> ::hemx::GeneratedTarget for KeyedSlotTarget<K, T> {{
 {inner}    fn __hemx_resource_id(self) -> ::hemx::advanced::ResourceId {{ self.slot.id() }}
@@ -721,43 +792,91 @@ impl Resources {
         out
     }
 
+    // Explicit counts and byte lengths frame every variable-sized record. Do
+    // not hash field names separately: that would introduce avoidable aliases.
     pub(super) fn fingerprint_parts(&self) -> Vec<u32> {
         let mut parts = vec![
             SURFACE_SCHEMA_VERSION,
             EFFECT_BATCH_ABI_VERSION,
             RUNTIME_ABI_VERSION,
+            1,
         ];
-
+        parts.push(self.slots.len() as u32);
         for res in self.slots.values() {
-            parts.push(0);
-            parts.push(res.id);
-            parts.push(res.role.fingerprint_part());
+            parts.extend([res.id, res.role.fingerprint_part()]);
         }
+        parts.push(self.handles.len() as u32);
         for res in self.handles.values() {
-            parts.push(1);
             parts.push(res.id);
+            fingerprint_option(
+                &mut parts,
+                self.handle_forms.get(&res.ident).map(String::as_str),
+            );
+            let params = self.handle_params.get(&res.ident);
+            parts.push(params.map_or(0, BTreeSet::len) as u32);
+            for param in params.into_iter().flatten() {
+                fingerprint_string(&mut parts, param);
+            }
         }
+        parts.push(self.forms.len() as u32);
         for form in self.forms.values() {
-            parts.push(2);
-            parts.push(form.resource.id);
-            parts.push(form.controls.len() as u32);
+            parts.extend([form.resource.id, form.controls.len() as u32]);
             for control in &form.controls {
-                parts.push(stable_id("form-field", &control.name));
+                fingerprint_string(&mut parts, &control.name);
+                fingerprint_control(&mut parts, &control.kind);
                 parts.push(control.required as u32);
             }
         }
-
         parts
     }
 }
+
+fn fingerprint_string(parts: &mut Vec<u32>, value: &str) {
+    parts.push(value.len() as u32);
+    parts.extend(value.bytes().map(u32::from));
+}
+
+fn fingerprint_option(parts: &mut Vec<u32>, value: Option<&str>) {
+    parts.push(u32::from(value.is_some()));
+    if let Some(value) = value {
+        fingerprint_string(parts, value);
+    }
+}
+
+fn fingerprint_control(parts: &mut Vec<u32>, kind: &ControlKind) {
+    match kind {
+        ControlKind::Text => parts.push(0),
+        ControlKind::Number { min, max, step } => {
+            parts.push(1);
+            for value in [min, max, step] {
+                fingerprint_option(parts, value.as_deref());
+            }
+        }
+        ControlKind::Checkbox => parts.push(2),
+        ControlKind::Radio => parts.push(3),
+        ControlKind::Select { multiple } => parts.extend([4, u32::from(*multiple)]),
+        ControlKind::TextArea => parts.push(5),
+        ControlKind::File { multiple } => parts.extend([6, u32::from(*multiple)]),
+        ControlKind::Hidden => parts.push(7),
+        ControlKind::Submit => parts.push(8),
+        ControlKind::Other { tag, input_type } => {
+            parts.push(9);
+            fingerprint_string(parts, tag);
+            fingerprint_option(parts, input_type.as_deref());
+        }
+    }
+}
+
 pub(super) fn insert_resource<'a>(
     map: &'a mut BTreeMap<String, Resource>,
-    kind: &str,
+    ids: &mut BTreeMap<(&'static str, u32), String>,
+    kind: &'static str,
     symbol: String,
     name: String,
     component: String,
 ) -> io::Result<&'a mut Resource> {
     let resource = make_resource(kind, symbol, name, component)?;
+    check_resource_id(ids, kind, &resource)?;
     match map.entry(resource.ident.clone()) {
         std::collections::btree_map::Entry::Occupied(entry)
             if entry.get().symbol != resource.symbol =>
@@ -774,6 +893,27 @@ pub(super) fn insert_resource<'a>(
         std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
         std::collections::btree_map::Entry::Vacant(entry) => Ok(entry.insert(resource)),
     }
+}
+
+fn check_resource_id(
+    ids: &mut BTreeMap<(&'static str, u32), String>,
+    kind: &'static str,
+    resource: &Resource,
+) -> io::Result<()> {
+    if let Some(existing) = ids.get(&(kind, resource.id)) {
+        if existing != &resource.symbol {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "duplicate generated {kind} ID {} for `{existing}` and `{}`",
+                    resource.id, resource.symbol
+                ),
+            ));
+        }
+    } else {
+        ids.insert((kind, resource.id), resource.symbol.clone());
+    }
+    Ok(())
 }
 
 pub(super) fn make_resource(
@@ -1083,13 +1223,65 @@ pub(super) fn unkeyed_generated_target_diagnostic(
     }
 }
 
-pub(super) fn canonical_symbol(root: &Path, path: &Path, name: &str) -> String {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    format!("{}::{name}", rel.to_string_lossy().replace('\\', "/"))
+// Lexical normalization works for supplied surfaces before their source is read.
+// Both builder inputs are first resolved against the package manifest directory.
+pub(super) fn absolute_path(path: &Path) -> io::Result<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            std::path::Component::CurDir => {}
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+fn relative_identity(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let root = absolute_path(root)?;
+    let absolute = absolute_path(path)?;
+    absolute
+        .strip_prefix(&root)
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{}: template must be beneath {} to have a relative resource identity",
+                    path.display(),
+                    root.display()
+                ),
+            )
+        })
+}
+
+pub(super) fn canonical_symbol(root: &Path, path: &Path, name: &str) -> io::Result<String> {
+    let rel = relative_identity(root, path)?;
+    let rel = rel.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: template identity must be UTF-8", path.display()),
+        )
+    })?;
+    Ok(format!("{}::{name}", rel.replace('\\', "/")))
+}
+
+pub(super) fn keyed_loop_expr(attrs: &[SurfaceAttribute]) -> Option<&str> {
+    attrs
+        .iter()
+        .any(|attr| attr.name == "h-for")
+        .then_some(())?;
+    attrs
+        .iter()
+        .find(|attr| attr.name == "h-key")?
+        .value
+        .as_deref()
 }
 
 pub(super) fn component_ident(root: &Path, path: &Path) -> io::Result<String> {
-    let rel = path.strip_prefix(root).unwrap_or(path);
+    let rel = relative_identity(root, path)?;
     let stem = rel
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -1099,6 +1291,15 @@ pub(super) fn component_ident(root: &Path, path: &Path) -> io::Result<String> {
                 format!("invalid template path `{}`", path.display()),
             )
         })?;
+    if stem == "__hemx_surface" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{}: template module `{stem}` collides with a generated item",
+                path.display()
+            ),
+        ));
+    }
     rust_ident(stem).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1117,6 +1318,10 @@ pub(super) fn rust_ident(name: &str) -> Option<String> {
         .clone()
         .any(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()))
     {
+        return None;
+    }
+    // syn rejects Rust keywords and `_`; `gen` is reserved in edition 2024.
+    if syn::parse_str::<syn::Ident>(name).is_err() || name == "gen" {
         return None;
     }
     Some(name.to_string())
@@ -1150,7 +1355,7 @@ pub(super) fn form_control_kind_expr(kind: &ControlKind) -> String {
             format!("::hemx::FormControlKind::Select {{ multiple: {multiple} }}")
         }
         ControlKind::TextArea => "::hemx::FormControlKind::TextArea".to_string(),
-        ControlKind::File => "::hemx::FormControlKind::File".to_string(),
+        ControlKind::File { .. } => "::hemx::FormControlKind::File".to_string(),
         ControlKind::Hidden => "::hemx::FormControlKind::Hidden".to_string(),
         ControlKind::Submit => "::hemx::FormControlKind::Submit".to_string(),
         ControlKind::Other { tag, input_type } => format!(
@@ -1177,4 +1382,17 @@ pub(super) fn parse_error(path: &Path, err: impl std::fmt::Display) -> io::Error
         io::ErrorKind::InvalidData,
         format!("failed to parse {}: {err}", path.display()),
     )
+}
+
+/// Control names in template order, for diagnostics.
+fn control_list(controls: &[GeneratedControl]) -> String {
+    let names: Vec<_> = controls
+        .iter()
+        .map(|control| format!("`{}`", control.name))
+        .collect();
+    if names.is_empty() {
+        "no controls".to_owned()
+    } else {
+        names.join(", ")
+    }
 }

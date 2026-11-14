@@ -17,7 +17,7 @@ application concerns.
 
 ```rust,ignore
 #[hemx::handler]
-async fn add_todo(app: App, form: hemx::Form<NewTodo>) -> impl hemx::IntoEffect {
+async fn add_todo(app: App, form: hemx_axum::Form<NewTodo>) -> impl hemx::IntoEffect {
     let todos: Vec<TodoRow> = app.add(form.0).await;
     ui::todos::rows.set(&todos)
 }
@@ -30,6 +30,7 @@ async fn add_todo(app: App, form: hemx::Form<NewTodo>) -> impl hemx::IntoEffect 
 </form>
 <ul data-hemx-collection="rows"></ul>
 ```
+
 
 This excerpt uses a `todos.heml` template, application state `App`, and an
 application-defined `TodoRow` implementing `Hemplate` and `hemx::KeyedPartial`.
@@ -68,6 +69,7 @@ See [hemx-build](hemx-build/README.md) for the build contract.
 
 ## Run a complete example
 
+
 The [Axum + Hemplate counter](examples/counter/README.md) has a page with a nested component,
 generated typed form/resource/handle APIs, the actual browser runtime, and one
 mutation path for enhanced effects and native form redirects:
@@ -78,9 +80,10 @@ cargo run -p hemx-counter-example -j4
 cargo test -p hemx-counter-example -j4
 ```
 
-Run from this repository with its Hemplate checkout. The example binds loopback
+Run from this repository root. The example binds loopback
 only and uses shared process-local state, not production authentication or
 storage. Disable JavaScript to try the native fallback.
+
 
 There is one render path. `hemx-build` hands Hemplate the generated resource IDs
 while templates compile, so rendering a view already produces the final
@@ -91,9 +94,9 @@ literal (`data-hemx-slot="count"`, never `+data-hemx-slot`).
 
 Render any view with the generated `heml::render(&view)` and pass its `Html`
 to `hemx_axum::PageResponse::full(..)`. No template name is needed: every
-template was lowered when it compiled. That `Html`
-knows the build that rendered it; the response stamps it on each root and in
-its header. `PageResponse` does not accept plain strings. Inside the template,
+template was lowered when it compiled, and every `data-hemx-root` already
+carries the build that rendered it. That `Html` knows its build; the response
+names it in a header and never rewrites the HTML. `PageResponse` does not accept plain strings. Inside the template,
 compose children with `{+ Child::new(...) +}`: Hemplate renders a component
 directly into the parent's buffer, while ordinary text values are escaped.
 Raw `{+= ... =+}` is for already-produced, explicitly trusted HTML, not
@@ -102,89 +105,83 @@ Hemplate's `TrustedHtml`), never a plain string. `heml` is the generated Rust mo
 template operator.
 
 `hemx_axum::action` answers both representations of a form action from one
-handler: effects for the runtime, a 303 to a declared same-origin page or a
-422 feedback page for a plain form. `hemx_axum::runtime_route()` serves the
+handler: effects for the runtime; for a plain form, a 303 to the last `Visit`
+the handler returns (else a declared same-origin page), or a 422 feedback page
+for invalid input and handler failures. `hemx_axum::runtime_route()` serves the
 browser runtime; the template includes it through the typed `RuntimeScript`.
 
-## Migrating from 0.5 to 0.6
+## Versions
 
-Use Hemplate 0.5 (hemplate-core and hemplate-runtime 0.4). Rebuild templates,
-server and runtime together. Two applications migrated with mechanical edits
-of about 20 files each and kept all their tests passing; the steps below are
-the ones they needed, roughly in the order the compiler asks for them.
+Every Hemx package (`hemx`, `hemx-core`, `hemx-derive`, `hemx-build`, `hemx-js`,
+`hemx-axum`, `hemx-test`) is released under one version and pins the others
+exactly, so generated code, browser runtime and adapter always agree. Hemx 0.8
+uses Hemplate 0.6. There is no compatibility across releases: update all of
+them, rebuild templates, server and runtime together.
 
-1. **Build script.** Remove `.global_exports(true)`; `hemx_build::app().run()`
-   is the whole build step.
-2. **One generated module.** Replace a root
-   `include!(concat!(env!("OUT_DIR"), "/hemx.generated.rs"))` with
-   `#[hemx::surface] pub mod heml {}`. Generated names move under it:
-   `crate::item_list::targets::x` becomes `crate::heml::item_list::targets::x`,
-   `BUILD_FINGERPRINT` becomes `heml::BUILD_FINGERPRINT`. The old root
-   `targets` module is gone; name the template, as in
-   `heml::article_page::targets::status`.
-3. **Render.** Templates are lowered when they compile, so every view renders
-   through one function: `heml::render(&view) -> Html`. It replaces
-   `heml::page(..)`, `heml::<template>::render(..)`, `view.render()?` followed
-   by `lower(..)`, and `hemx::page`/`render_html`. Rendering no longer returns
-   a `Result`: prepare fallible values (for example `Url::parse`) before
-   building the view.
-4. **Responses.** `PageResponse::full(heml::render(&page))` takes the typed
-   `Html` and stamps its build itself; drop `.fingerprint(..)` and any
-   `String` argument; `PageRequest::page` likewise takes and returns `Html`. A
-   helper such as `fn page_response(html: Html)` keeps one place for shared
-   headers.
-5. **Fragments.** `Html` is a finished render of this build. Markup you store
-   and compose before rendering (the old `Html::join`) is `SafeHtml`:
-   `SafeHtml::join(..)`, and `heml::render(&view).into()` to keep a rendered
-   view as a fragment. Prefer composing child views with `{+ child +}` where
-   the structure allows it.
-6. **Raw output.** `{+= x =+}` takes `SafeHtml`, `Html` or Hemplate's
-   `TrustedHtml`, never a string: `{+= self.x.as_str() =+}` becomes
-   `{+= self.x =+}`. A sanitizer's output type implements
-   `hemplate::HtmlValue` (`impl hemplate::HtmlValue for ArticleContent {}`)
-   to be inserted raw.
-7. **Templates.** Resource names (`data-hemx-slot`, `-collection`, `-handle`,
-   `-form`) must be literal attributes; a handled form needs
-   `<form ...></form>`, not `<form .../>`. Markers inside interpolated text or
-   raw HTML are no longer rewritten.
-8. **Forms.** A `#[hemx::form]` field without a control in the declaring
-   template now fails with a diagnostic naming the form, field and template.
+```toml
+[dependencies]
+hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
+hemx = "0.8.0"
+hemx-axum = "0.8.0"
 
-New in 0.6: `hemx_axum::action` with `Native` answers native and enhanced
-submissions from one route; `runtime_route()` serves the runtime;
-`action_with_ledger` with `MemoryLedger` makes the runtime's single token
-resend safe, and the browser reports `HEMX_SUBMISSION_PENDING` for a resend
-that finds its first request still running.
+[build-dependencies]
+hemx-build = "0.8.0"
+```
 
-New in 0.6.1 (`hemx-js`, `hemx-axum`): forms are taken over at their submit
-event instead of by canceling a navigation, so Playwright and other automation
-no longer wait for a navigation that never finishes, and enhancement no longer
-needs the Navigation API. `hemx_axum::sse_until_done` ends a stream for
-finished work without the browser reconnecting.
+## Changes in 0.8
 
-## Migrating from 0.4 to 0.5
+Since 0.6.1 (0.7.0 of `hemx-test`):
 
-Rust 1.91 or newer is required. Use Hemplate 0.4 with hemplate-runtime 0.3;
-older runtime crates do not define the context traits used by `RuntimeScript`.
-
-- Wire ABI 3 replaces insertion/removal/movement commands with collection
-  `set` and `transition(before, after, changed)` declarations. Rebuild templates,
-  server and browser assets together; ABI 2 is rejected rather than translated.
-- Generated action forms carry `__b`. Handler dispatch rejects stale builds
-  with 409 and cross-site requests with 403 before handlers run. Manual dispatch
-  must use `require_build`; an enhanced failed POST is resent only once with its
-  token, and only to an `action_with_ledger` route that deduplicates it.
-- Use `hemx_axum::RuntimeScript` for an interpolated Hemplate `<script src>`.
-  Hemplate now requires checked or explicitly trusted context-specific values
-  where ordinary text escaping cannot prevent execution.
-- `data-hemx-ws` is rejected. Use SSE or an application-owned socket feeding
-  `window.hemx.applyBatch`. Only controls and `data-hemx-param-*` become request
-  fields; drag keys use `__drag`. History navigation refetches server HTML.
-- Text helpers escape values; only explicit `SafeHtml` introduces markup.
-- Batch coalescing retains **every intermediate operation**. It reduces SSE
-  envelopes, not DOM operations. A coalesced frame is one batch: an application
-  failure stops its remaining effects. Apps must supply valid transitions and
-  use replay/snapshot recovery when continuity is lost.
+- **Templates.** A control named `__h` or `__b` inside a handled form, an
+  `h-key` outside an `h-for` element, `+data-hemx-root`, resource names that
+  are Rust keywords or collide with generated items, and two resources whose
+  generated IDs collide now fail the build at the template. A slot inside a
+  keyed `h-for` must render its key (`+data-hemx-key="row.id"`) on itself or
+  an ancestor in the same iteration. A `<form data-hemx-form>` without a
+  handle now gets its resource marker.
+- **Fingerprints** cover each form control's kind and multiplicity and each
+  handle's form binding, so changing them reports open pages as stale.
+- **Roots** carry `data-hemx-build` from rendering; `PageResponse` no longer
+  rewrites HTML.
+- **Handler failures** that carry effects stay failures: `dispatch` returns
+  `Err(DispatchRejection::HandlerError(HandlerFailure::Effects(..)))`, whose
+  response is still those effects, and a native submission gets the feedback
+  page (422, or a declared failure response's status) instead of a success
+  redirect.
+- **Visit URLs** must be a path on this origin or an absolute HTTP(S) URL
+  (`hemx_core::is_visit_url`); encoding and decoding reject anything else.
+- **SSE folding** splits a run at the wire budget instead of leaving an
+  oversized run unfolded.
+- **Native redirects** follow the last `Visit` a successful handler returns,
+  such as `push(format!("/items/{id}"))`.
+- **Negotiation** honors quality values: `application/hemx;q=0`, or a lower
+  quality than `text/html`, selects the document answer.
+- **Generated slots** offer `.focus()` (keyed rows `.focus(key)`).
+- **Browser runtime.** `Visit` partially navigates only within this origin;
+  other HTTP(S) URLs navigate natively and other schemes are refused. A built
+  root applies only responses that name its build: a page without one is
+  opened natively, an action answer without one is reported, never resent.
+  A newer navigation of a root cancels an older one. Back/forward
+  refetches into the root that made the history entry. `window.hemx.applyHtml`
+  and `applyBatch` require a connected root element.
+- **Cross-site check.** Without `Sec-Fetch-Site`, a request whose `Origin`
+  does not name the requested host is rejected (403); proxies must forward
+  `Host`.
+- **SSE** folds at most one run ahead of a slow client, and an unreadable
+  `Last-Event-ID` starts from a snapshot.
+- **Removed, without replacement shims:** `navigate` (use `push`), `redirect`
+  (use `replace`), `hemx_axum::handlers` (use `interactions`), the `Registry`
+  and `InteractionHandlers` aliases, `runtime_js_route_path` and
+  `runtime_js_script_src` (use `runtime_js_path`), the raw-ID
+  `HandlerRegistry::register*` methods (use `on*` with generated handles),
+  `TestProcess::start` (use `TestProcess::builder`), `data-hemx-interval`
+  (use `data-hemx-every`), the `data-slot` spelling (use `data-hemx-slot`), and
+  `x-hemx-partial: true` (the header is `1`), and `data-hemx-nav` (use
+  `data-hemx-boost` on the link itself). Boost now also applies to the marked
+  link or GET form itself; `data-hemx-history` no longer enhances a GET form on
+  its own, and boost never enhances a POST form. `SafeHtml` and `Effect` no longer
+  implement `Deserialize`. Hemx and Hemplate crates must come from the same
+  release; there is no compatibility across releases.
 
 ## Design boundary
 

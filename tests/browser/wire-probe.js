@@ -58,6 +58,12 @@ async function observeWireCases({ observe, root, apply, cases, waitFor, pause })
     };
   }
 
+  // The browser decoder applies exactly the Rust Visit URL rule.
+  await observe("wire-visit-parity", root(content), (w) => boundary.visits.map((entry) => {
+    try { w.hemx.decodeBatch(unpack(w, entry.wire).buffer); return [entry.url, true]; }
+    catch (_) { return [entry.url, false]; }
+  }));
+
   for (const group of ["valid", "invalid"]) {
     for (const entry of boundary[group]) {
       await observe(`wire-${entry.name}`, root(content), (w, d) => {
@@ -79,6 +85,7 @@ async function observeWireCases({ observe, root, apply, cases, waitFor, pause })
     { name: "decode", wire: invalid("utf8") },
     { name: "wire-fingerprint", wire: invalid("fingerprint") },
     { name: "header-fingerprint", wire: valid("small"), fingerprint: "1" },
+    { name: "header-missing", wire: valid("small"), fingerprint: null },
     { name: "http-error", wire: valid("small"), status: 503 },
     { name: "stream-error", wire: valid("small"), fail: true }
   ];
@@ -118,7 +125,8 @@ async function observeWireCases({ observe, root, apply, cases, waitFor, pause })
       }, { highWaterMark: 0 });
       const headers = { "Content-Type": "application/hemx" };
       if (entry.declared !== undefined) headers["Content-Length"] = String(entry.declared);
-      if (entry.fingerprint !== undefined) headers["X-HEMX-Fingerprint"] = entry.fingerprint;
+      // A Hemx server names the build of every effect response; `null` omits it.
+      if (entry.fingerprint !== null) headers["X-HEMX-Fingerprint"] = entry.fingerprint ?? "0";
       state.response = new w.Response(state.stream, { status: entry.status || 200, headers });
       w.fetch = async () => { state.requests += 1; return state.response; };
     });

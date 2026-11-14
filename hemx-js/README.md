@@ -2,7 +2,7 @@
 
 Browser runtime assets embedded by Hemx integrations.
 
-## Native forms (Hemx 0.6.1)
+## Native forms
 
 The browser validates a submission and runs every `submit` listener first. Hemx
 decides last: if no listener canceled the event, it takes the submission over by
@@ -28,7 +28,41 @@ without enhancement, sharing validation and mutation logic with their effect
 responses. See `hemx-axum` for transport integration. A failed enhanced POST is
 reported, never automatically replayed as a native submission.
 
+## Navigation and content a root accepts
+
+
+
+`data-hemx-boost` on a link, on a GET form, or on any element around them in
+the root opts them into partial navigation: the runtime fetches the page and
+updates the root instead of loading a new document. `data-hemx-history="replace"`
+on the link or form, its submitter, or an element around it replaces the current
+history entry instead of pushing one; it never enhances anything by itself.
+POST forms are enhanced only as generated actions (`data-hemx-handle`), never by
+boost, and the build rejects `data-hemx-boost` on a link without a real `href`
+or on a POST form.
+
+Partial navigation, from enhanced anchors, GET forms and `Visit` effects, only
+fetches HTTP(S) pages of this origin. A `Visit` to another origin is an
+ordinary navigation. A `Visit` URL must be a path on this origin or an absolute
+HTTP(S) URL (`hemx_core::is_visit_url`); the decoder rejects a batch with any
+other, such as `javascript:`. Anchors keep their effective target: an own `target` or the
+document's `<base target>` other than `_self` stays native.
+
+Every root is rendered by a Hemx build and carries `data-hemx-build`; an
+element with only the root marker is reported once and never bound. A root
+that loses its build stops its streams, timers and requests until a build
+returns. A root
+applies HTML or effects only from responses whose `x-hemx-fingerprint` names
+its build; a response from another build is reported stale, and a response
+without a build is not a Hemx answer, so navigation falls back to the browser
+and an action reports it.
+
+`window.hemx.applyHtml(html, root)` and `applyBatch(bytes, root)` require a
+connected `data-hemx-root` element and check batches against its build; there
+is no document-wide fallback.
+
 ## Request deadlines
+
 
 Enhanced action requests have a **ten-second default**. A form or standalone
 interaction trigger can set a longer or shorter client deadline:
@@ -62,6 +96,7 @@ token resend described below.
 
 ## One resend with a submission token
 
+
 Every enhanced POST carries a fresh random token in `X-Hemx-Token`. When an
 action's responses declare a server ledger (`x-hemx-ledger`, sent by
 `hemx_axum::action_with_ledger`), a submission whose response was lost or
@@ -81,7 +116,10 @@ navigation or expose resumable progress belongs in application-owned jobs, with
 SSE or another existing read path for progress. This attribute does not change
 SSE connections or ordinary link navigation.
 
-## Error messages (Hemx 0.6.0)
+Hiding the page (`pagehide`) cancels its requests, and requests queued behind
+them never start, also when the page returns from the back/forward cache.
+
+## Error messages
 
 Hemx writes its default English message into the owning root's
 `[data-hemx-error]` outlets **before** emitting `hemx:error` on that root.
@@ -139,7 +177,7 @@ ledger-backed action makes the runtime's single resend safe. Public
 still stops only that batch, not the next independently received one. Missing
 targets retain their separate `hemx:missing-target` diagnostic.
 
-## Live connections (Hemx 0.6.0)
+## Live connections
 
 Hemx has one live channel: `data-hemx-sse` on a root, using the browser's
 `EventSource`, which reconnects by itself. Interactions go to the server as HTTP
@@ -150,17 +188,18 @@ bidirectional socket owns it and passes each canonical batch to
 disconnected; an application that needs continuity sends the current state when
 a connection (re)opens; `hemx_axum::Live` provides cursor replay and snapshot
 recovery for this. SSE batches arriving within one animation frame are drained
-in order (every 100 ms while the document is hidden). Every intermediate effect
+in order (within 100 ms when the document is or becomes hidden). Every intermediate effect
 is applied: final HTML alone cannot describe changes to unsent values or nested
 resources. A failed batch does not swallow the next received batch.
 
 A stream for work that finishes, such as one job's progress, ends with a
 `hemx-end` event (`hemx_axum::sse_until_done` sends it). The runtime then
 closes the `EventSource` instead of letting it reconnect, and does not reopen
-the same URL; setting `data-hemx-sse` to another URL starts a new stream.
+that URL for this root again, also after the attribute or the root is removed
+and restored; setting `data-hemx-sse` to another URL starts a new stream.
 Removing the attribute or the root also closes the stream.
 
-## Islands and application events (Hemx 0.6.1)
+## Islands and application events
 
 `data-hemx-island="NAME"` marks a leaf that browser code owns, such as a WebGL
 canvas. A morph keeps the island with the same name in the same root and never
@@ -203,7 +242,10 @@ that each supplied row can be reconciled with the live one, and that moving is
 possible both before and after the supplied HTML is applied. Then it reconciles supplied rows
 in place, removes rows absent from the order, and moves only rows outside the
 longest already-ordered run, so focus, selection, and unsent edits survive. A
-failed check changes nothing and reports one diagnostic.
+nested root or island among the rows belongs elsewhere and fails the check.
+New rows, like `Replace` markup, may not join a native radio group that has a
+member in another root or island. A failed check changes nothing and reports
+one diagnostic.
 
 A `RowsDelta` names the order it starts from and the order it produces. The
 runtime hashes a collection's row keys once (the same FNV-1a 64 as
@@ -251,7 +293,7 @@ feature, not by browser name:
 
 The suite tests the WebKit engine on Linux, not Safari on macOS or iOS.
 
-## Request fields and history (Hemx 0.6.0)
+## Request fields and history
 
 A request carries the native successful form controls, the hidden `__h` and
 `__b` fields, and explicit `data-hemx-param-NAME` attributes on the handled
@@ -259,15 +301,16 @@ element (sent as `NAME`, dashes become underscores). Other `data-*` attributes
 are DOM metadata and are never sent. A drop sends the dragged row's key as the
 reserved `__drag` field.
 
-Back and forward navigation refetch the page from the server. The runtime stores
-no page HTML in `history.state`, so a returning user sees current server state.
+Back and forward navigation refetch the page from the server into the root that
+made the history entry (found again by its `id`, else its unique root name;
+otherwise the page reloads). The runtime stores no page HTML in
+`history.state`, so a returning user sees current server state. Entries the
+runtime did not create, such as fragment links, stay native. A newer
+navigation of a root cancels an older one still in flight.
 
 Each applied batch resolves generated targets with native attribute queries
 scoped to the owning root, so update cost stays small for large pages. Pages
 containing radio inputs additionally reconcile radio groups on each Morph.
-
-Hemx 0.6.0 implements this contract. Hemx 0.4.0 does not implement these
-request-field and history guarantees.
 
 ## License
 

@@ -104,15 +104,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
-name = "cobs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,18 +196,6 @@ name = "ego-tree"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2972feb8dffe7bc8c5463b1dacda1b0dfbed3710e50f977d965429692d74cd8"
-
-[[package]]
-name = "embedded-io"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
-
-[[package]]
-name = "embedded-io"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "encoding_rs"
@@ -315,9 +294,9 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hemplate"
-version = "0.5.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa717d837d3a3a557a38c43a186e50497920e6a679863608c56c8cd1c98f153b"
+checksum = "51002238ac0f78ae88ee5a599ba2fc5eed880867730d960c0ed821748d68a9b2"
 dependencies = [
  "hemplate-derive",
  "hemplate-runtime",
@@ -325,9 +304,9 @@ dependencies = [
 
 [[package]]
 name = "hemplate-core"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e2baf7eb03e4e6b72a65d08184f8514e37547ee2c0669384cfa917ff260ad19"
+checksum = "a60015b046646f2051c5e84a713b798e2a0831c488ef51d06bf7094799791869"
 dependencies = [
  "hemplate-parser",
  "thiserror",
@@ -336,9 +315,9 @@ dependencies = [
 
 [[package]]
 name = "hemplate-derive"
-version = "0.5.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bacca490222114abb028abeabceddf5cc148ef1baec3a9022052080c0344f3e7"
+checksum = "4e439960611a3638077773b26e295a192c07b201673ff92b36e9c96182db9c54"
 dependencies = [
  "hemplate-core",
  "proc-macro2",
@@ -348,9 +327,9 @@ dependencies = [
 
 [[package]]
 name = "hemplate-fmt"
-version = "0.1.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c63e9f13604988b7dffdee48f1446bd0295dc44d613e58182b77a26b5f2ca0d4"
+checksum = "1ea14a3f319f4838f7157e22235db516a7b75bbe28e224d1cd71e273dba525ad"
 dependencies = [
  "hemplate-parser",
  "tree-sitter",
@@ -358,9 +337,9 @@ dependencies = [
 
 [[package]]
 name = "hemplate-parser"
-version = "0.3.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3971229dc9843babb637c3a08a61c83ae6f39a0282af093fa56f4915d39e0240"
+checksum = "20c42c51b2198f7ac36a7df6a2cd2ce94224d5aa591c8c3ac6af347953e3fedc"
 dependencies = [
  "tree-sitter",
  "tree-sitter-hemplate",
@@ -368,16 +347,16 @@ dependencies = [
 
 [[package]]
 name = "hemplate-runtime"
-version = "0.4.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae516e8c7108b7664a0efe3b06cb9490855ae44587fa6379249d0cf1ff49027c"
+checksum = "ed34b234096f391b86ba5a03cda46211755cc42b92a8221f6e4c02ce467a4889"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "hemx"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "hemplate",
  "hemx-core",
@@ -386,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-axum"
-version = "0.6.1"
+version = "0.8.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -416,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-build"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "hemplate-core",
  "hemplate-fmt",
@@ -427,10 +406,9 @@ dependencies = [
 
 [[package]]
 name = "hemx-core"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "hemplate-runtime",
- "postcard",
  "serde",
 ]
 
@@ -450,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-derive"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -459,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-js"
-version = "0.6.1"
+version = "0.8.0"
 dependencies = [
  "sha2",
 ]
@@ -475,12 +453,13 @@ dependencies = [
 
 [[package]]
 name = "hemx-test"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "hemx-axum",
  "hemx-build",
  "hemx-core",
+ "libc",
  "scraper",
  "tokio",
  "tower",
@@ -769,18 +748,6 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
-
-[[package]]
-name = "postcard"
-version = "1.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
-dependencies = [
- "cobs",
- "embedded-io 0.4.0",
- "embedded-io 0.6.1",
- "serde",
-]
 
 [[package]]
 name = "precomputed-hash"
@@ -1183,9 +1150,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-hemplate"
-version = "0.3.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4f9d5b2622c0d26bf5b4fa76fc0606567ee514bf2fefd5efe12d6b734b468da"
+checksum = "9c8b9ecaa26d206da717eb65c7930f64f4e576492326acb07140e17ba4545ca7"
 dependencies = [
  "cc",
  "tree-sitter-language",

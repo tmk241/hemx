@@ -86,8 +86,14 @@ pub fn assert_stream_report(report: &Value, checked: &mut BTreeSet<String>, orig
         let observed = case(report, checked, "streams-sse-finished");
         assert_eq!(observed["readyState"], 2, "the end event closes the source");
         assert_eq!(observed["closes"], 1);
-        assert_eq!(observed["entries"], 1, "the same URL is not reopened");
-        assert_eq!(observed["opens"], 1, "the server sees one connection");
+        assert_eq!(
+            observed["sameUrl"],
+            json!({"entries": 1, "opens": 1}),
+            "the same URL is not reopened"
+        );
+        // Restored attributes and roots, and A -> B -> A, open only B.
+        assert_eq!(observed["entries"], 2, "only the other URL opens");
+        assert_eq!(observed["opens"], 2, "the server sees A and B once");
         assert_eq!(observed["diagnostics"], json!([]));
     }));
     if finished.is_err() {

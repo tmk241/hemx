@@ -23,8 +23,8 @@ pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
     let function = parse_macro_input!(item as ItemFn);
     let name = function.sig.ident.to_string();
 
-    let syms_path = match handler_syms_path(syms_path()) {
-        Ok(path) => path,
+    let syms = match Metadata::load() {
+        Ok(syms) => syms,
         Err(message) => {
             return quote!(
                 #function
@@ -33,7 +33,7 @@ pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
             .into();
         }
     };
-    if !syms_contains_handle(&syms_path, &name) {
+    if !syms_contains_handle(&syms, &name) {
         let message = format!(
             "unknown hemx handle `{name}`; add `data-hemx-handle=\"{name}\"` to a template or rename this handler"
         );
@@ -53,7 +53,7 @@ pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
         )
         .into();
     }
-    if handle_requires_form(&syms_path, &name) && !has_form_param(&function) {
+    if handle_requires_form(&syms, &name) && !has_form_param(&function) {
         let message = format!(
             "hemx handler `{name}` handles a generated form and must accept a typed form argument"
         );
@@ -63,7 +63,7 @@ pub fn handler(attr: TokenStream, item: TokenStream) -> TokenStream {
         )
         .into();
     }
-    let missing_params = missing_handle_params(&syms_path, &name, &function);
+    let missing_params = missing_handle_params(&syms, &name, &function);
     if !missing_params.is_empty() {
         let message = format!(
             "hemx handler `{name}` is missing generated param argument(s): {}",
@@ -88,21 +88,17 @@ pub fn surface(_attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn form(attr: TokenStream, item: TokenStream) -> TokenStream {
     let form_name = parse_macro_input!(attr as LitStr).value();
     let form_struct = parse_macro_input!(item as ItemStruct);
-    let Some(syms_path) = syms_path() else {
-        let message = missing_form_generated_files_message();
-        return quote!(
-            #form_struct
-            compile_error!(#message);
-        )
-        .into();
+    let syms = match Metadata::load() {
+        Ok(syms) => syms,
+        Err(message) => return quote!(#form_struct compile_error!(#message);).into(),
     };
-    let errors = form_contract_errors(&syms_path, &form_name, &form_struct);
+    let errors = form_contract_errors(&syms, &form_name, &form_struct);
     if errors.is_empty() {
         let ident = &form_struct.ident;
         let resource_id =
-            form_resource_id(&syms_path, &form_name).expect("checked form exists in hemx.syms");
+            form_resource_id(&syms, &form_name).expect("checked form exists in hemx.syms");
         let generics = form_impl_generics(&form_struct);
-        let decode_fields = form_decode_fields(&syms_path, &form_name, &form_struct);
+        let decode_fields = form_decode_fields(&syms, &form_name, &form_struct);
         let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
         quote!(
             #form_struct
@@ -146,11 +142,12 @@ pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
         )
         .into();
     };
-    let Some(syms_path) = syms_path() else {
-        return quote!(#module).into();
+    let syms = match Metadata::load() {
+        Ok(syms) => syms,
+        Err(message) => return quote!(#module compile_error!(#message);).into(),
     };
     let component_filter = component_name.as_deref();
-    let errors = component_contract_errors(&syms_path, component_filter, items);
+    let errors = component_contract_errors(&syms, component_filter, items);
     if !errors.is_empty() {
         let message = errors.join("; ");
         return quote!(
@@ -181,44 +178,103 @@ pub fn app(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+// Append parsed items, never stringify authored tokens: their spans belong to
+// the user's file, not to this attribute invocation.
 fn inject_surface_include(item: TokenStream) -> TokenStream {
-    let item = item.to_string();
-    let Some(insert_at) = item.rfind('}') else {
-        return compile_error("#[hemx::surface] must be used on an inline module");
+    let module = match syn::parse::<ItemMod>(item) {
+        Ok(module) => module,
+        Err(error) => {
+            return syn::Error::new(
+                error.span(),
+                "#[hemx::surface] must be used on an inline module",
+            )
+            .to_compile_error()
+            .into()
+        }
     };
-
-    let include = surface_include();
-    let expanded = format!("{}{}{}", &item[..insert_at], include, &item[insert_at..]);
-    expanded
-        .parse()
-        .unwrap_or_else(|_| compile_error("#[hemx::surface] could not expand this module"))
-}
-
-fn surface_include() -> String {
-    let Some(path) = generated_path("hemx.generated.rs") else {
-        return format!(
-            " compile_error!({:?}); ",
-            "#[hemx::surface] requires generated hemx files; add hemx_build::app().run()? to build.rs or run inside a Cargo crate"
-        );
-    };
-
-    if path.exists() {
-        // The generated file requires this marker, so its names can only be
-        // included into this module, never into the application's own scope.
-        format!(
-            " #[doc(hidden)] mod __hemx_surface {{ pub const INCLUDE_THROUGH_HEMX_SURFACE: () = (); }} include!({:?}); ",
-            path.display().to_string()
-        )
-    } else {
-        format!(
-            " compile_error!({:?}); ",
-            "#[hemx::surface] could not find generated hemx module; add hemx_build::app().run()? to build.rs or check template generation"
-        )
+    match expand_surface(module) {
+        Ok(module) => quote!(#module).into(),
+        Err(error) => error.to_compile_error().into(),
     }
 }
 
-fn syms_path() -> Option<PathBuf> {
-    generated_path("hemx.syms")
+fn expand_surface(mut module: ItemMod) -> syn::Result<ItemMod> {
+    let Some((_, items)) = &mut module.content else {
+        return Err(syn::Error::new_spanned(
+            &module,
+            "#[hemx::surface] must be used on an inline module",
+        ));
+    };
+    let include = surface_include()
+        .map_err(|message| syn::Error::new(proc_macro2::Span::call_site(), message))?;
+    items.extend(syn::parse2::<syn::File>(include)?.items);
+    Ok(module)
+}
+
+fn surface_include() -> Result<TokenStream2, String> {
+    let path = generated_path("hemx.generated.rs").ok_or_else(|| "cannot read generated metadata `$OUT_DIR/hemx.generated.rs`: OUT_DIR is not set; add hemx_build::app().run()? to build.rs".to_string())?;
+    std::fs::read_to_string(&path).map_err(|cause| {
+        format!(
+            "cannot read generated module `{}`: {cause}; add hemx_build::app().run()? to build.rs",
+            path.display()
+        )
+    })?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| format!("generated module path `{}` is not UTF-8", path.display()))?;
+    Ok(quote! {
+        #[doc(hidden)] mod __hemx_surface { pub const INCLUDE_THROUGH_HEMX_SURFACE: () = (); }
+        include!(#path);
+    })
+}
+
+/// Each macro loads and parses one snapshot. All contract queries use that
+/// snapshot, so an I/O failure cannot masquerade as an empty or permissive table.
+#[derive(Debug)]
+struct Metadata {
+    records: Vec<Vec<String>>,
+}
+
+impl Metadata {
+    fn load() -> Result<Self, String> {
+        let path = generated_path("hemx.syms").ok_or_else(|| "cannot read generated metadata `$OUT_DIR/hemx.syms`: OUT_DIR is not set; add hemx_build::app().run()? to build.rs".to_string())?;
+        Self::read(&path)
+    }
+
+    fn read(path: &std::path::Path) -> Result<Self, String> {
+        let source = std::fs::read_to_string(path).map_err(|cause| format!("cannot read generated metadata `{}`: {cause}; add hemx_build::app().run()? to build.rs", path.display()))?;
+        let invalid = |line, cause| {
+            format!("invalid generated metadata `{}` at line {line}: {cause}; rebuild with hemx_build::app().run()?", path.display())
+        };
+        let mut lines = source.lines();
+        if lines.next() != Some("hemx-syms-v1") {
+            return Err(invalid(1, "expected hemx-syms-v1 header"));
+        }
+        let mut records = Vec::new();
+        for (index, line) in lines.enumerate() {
+            let fields = line.split('\t').map(str::to_owned).collect::<Vec<_>>();
+            let valid = match fields.first().map(String::as_str) {
+                Some("slot" | "handle" | "form") => {
+                    fields.len() == 4 && fields[3].parse::<u32>().is_ok()
+                }
+                Some("class" | "event") => fields.len() == 4,
+                Some("handle_form" | "handle_param") => fields.len() == 3,
+                Some("form_field") => {
+                    fields.len() == 5
+                        && rust_ident(&fields[2]).is_some()
+                        && fields[3..]
+                            .iter()
+                            .all(|value| matches!(value.as_str(), "true" | "false"))
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid(index + 2, "malformed symbol record"));
+            }
+            records.push(fields);
+        }
+        Ok(Self { records })
+    }
 }
 
 fn generated_path(file: &str) -> Option<PathBuf> {
@@ -251,24 +307,6 @@ fn form_model_type(ty: &Type) -> Option<Type> {
         GenericArgument::Type(ty) => Some(ty.clone()),
         _ => None,
     })
-}
-
-fn missing_handler_generated_files_message() -> &'static str {
-    "#[hemx::handler] requires generated hemx files; add hemx_build::app().run()? to build.rs or run inside a Cargo crate"
-}
-
-fn missing_form_generated_files_message() -> &'static str {
-    "#[hemx::form] requires generated hemx files; add hemx_build::app().run()? to build.rs or run inside a Cargo crate"
-}
-
-fn handler_syms_path(syms_path: Option<PathBuf>) -> Result<PathBuf, &'static str> {
-    match syms_path {
-        None => Err(missing_handler_generated_files_message()),
-        Some(path) if !path.exists() => Err(
-            "#[hemx::handler] could not find generated hemx symbols; add hemx_build::app().run()? to build.rs or check template generation",
-        ),
-        Some(path) => Ok(path),
-    }
 }
 
 fn join_contract_errors(errors: &[String]) -> String {
@@ -309,12 +347,10 @@ fn returns_result(output: &ReturnType) -> bool {
     }
 }
 
-fn syms_contains_handle(path: &PathBuf, ident: &str) -> bool {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return true;
-    };
-    syms.lines().any(|line| {
-        let mut fields = line.split('\t');
+fn syms_contains_handle(metadata: &Metadata, ident: &str) -> bool {
+    let syms = metadata;
+    syms.records.iter().any(|line| {
+        let mut fields = line.iter().map(String::as_str);
         matches!(fields.next(), Some("handle"))
             && fields
                 .nth(1)
@@ -322,12 +358,10 @@ fn syms_contains_handle(path: &PathBuf, ident: &str) -> bool {
     })
 }
 
-fn handle_requires_form(path: &PathBuf, ident: &str) -> bool {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    syms.lines().any(|line| {
-        let mut fields = line.split('\t');
+fn handle_requires_form(metadata: &Metadata, ident: &str) -> bool {
+    let syms = metadata;
+    syms.records.iter().any(|line| {
+        let mut fields = line.iter().map(String::as_str);
         matches!(fields.next(), Some("handle_form"))
             && fields
                 .next()
@@ -344,18 +378,12 @@ struct GeneratedFormField {
 }
 
 fn form_contract_errors(
-    syms_path: &PathBuf,
+    metadata: &Metadata,
     form_name: &str,
     form_struct: &ItemStruct,
 ) -> Vec<String> {
-    if !syms_path.exists() {
-        return vec![
-            "#[hemx::form] could not find generated hemx symbols; add hemx_build::app().run()? to build.rs or check template generation"
-                .to_owned(),
-        ];
-    }
-    let expected = form_fields(syms_path, form_name);
-    if expected.is_empty() {
+    let expected = form_fields(metadata, form_name);
+    if form_resource_id(metadata, form_name).is_none() {
         return vec![format!(
             "unknown hemx form `{form_name}`; add data-hemx-form=\"{form_name}\" to a template or rename this form binding"
         )];
@@ -378,7 +406,7 @@ fn form_contract_errors(
     let mut errors = Vec::new();
     // A model field must correspond to a control of this form in the template
     // that declares it; a control rendered by a nested view does not count.
-    let template = form_template(syms_path, form_name).unwrap_or_else(|| "its template".into());
+    let template = form_template(metadata, form_name).unwrap_or_else(|| "its template".into());
     for (ident, _) in &actual {
         if !expected.iter().any(|field| &field.ident == ident) {
             errors.push(format!(
@@ -434,7 +462,7 @@ fn form_field_name(ident: &syn::Ident) -> String {
 }
 
 fn form_decode_fields(
-    syms_path: &PathBuf,
+    metadata: &Metadata,
     form_name: &str,
     form_struct: &ItemStruct,
 ) -> Vec<proc_macro2::TokenStream> {
@@ -447,7 +475,7 @@ fn form_decode_fields(
         .filter_map(|field| field.ident.as_ref().map(|ident| (ident, &field.ty)))
         .collect::<Vec<_>>();
 
-    form_fields(syms_path, form_name)
+    form_fields(metadata, form_name)
         .into_iter()
         .filter_map(|field| {
             let (ident, ty) = actual
@@ -469,19 +497,16 @@ fn form_decode_fields(
                         .collect::<Result<Vec<_>, _>>()?
                 }
             } else if is_type_named(ty, "Option") {
+                // An absent or blank optional control is `None`.
                 quote! {
-                    #ident: match __hemx_fields
-                        .iter()
-                        .find_map(|(__hemx_name, __hemx_value)|
-                            (__hemx_name == #control_name).then_some(__hemx_value.as_str())
-                        )
-                    {
-                        Some(__hemx_value) => Some(
-                            <#parser as ::hemx::FormValue>::parse_form_value(__hemx_value)
-                                .map_err(|_| ::hemx::FormError::new(format!("invalid form field `{}`", #control_name)))?
-                        ),
-                        None => None,
-                    }
+                    #ident: ::hemx::advanced::optional_form_value::<#parser>(
+                        __hemx_fields
+                            .iter()
+                            .find_map(|(__hemx_name, __hemx_value)|
+                                (__hemx_name == #control_name).then_some(__hemx_value.as_str())
+                            )
+                    )
+                    .map_err(|_| ::hemx::FormError::new(format!("invalid form field `{}`", #control_name)))?
                 }
             } else {
                 quote! {
@@ -526,10 +551,10 @@ fn generic_inner_type<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     })
 }
 
-fn form_resource_id(path: &PathBuf, form_name: &str) -> Option<u32> {
-    let syms = std::fs::read_to_string(path).ok()?;
-    syms.lines().find_map(|line| {
-        let mut fields = line.split('\t');
+fn form_resource_id(metadata: &Metadata, form_name: &str) -> Option<u32> {
+    let syms = metadata;
+    syms.records.iter().find_map(|line| {
+        let mut fields = line.iter().map(String::as_str);
         if !matches!(fields.next(), Some("form")) {
             return None;
         }
@@ -541,10 +566,10 @@ fn form_resource_id(path: &PathBuf, form_name: &str) -> Option<u32> {
 }
 
 /// The template that declares a form, from its `template.heml::name` symbol.
-fn form_template(path: &PathBuf, form_name: &str) -> Option<String> {
-    let syms = std::fs::read_to_string(path).ok()?;
-    syms.lines().find_map(|line| {
-        let mut fields = line.split('\t');
+fn form_template(metadata: &Metadata, form_name: &str) -> Option<String> {
+    let syms = metadata;
+    syms.records.iter().find_map(|line| {
+        let mut fields = line.iter().map(String::as_str);
         if !matches!(fields.next(), Some("form")) {
             return None;
         }
@@ -556,13 +581,12 @@ fn form_template(path: &PathBuf, form_name: &str) -> Option<String> {
     })
 }
 
-fn form_fields(path: &PathBuf, form_name: &str) -> Vec<GeneratedFormField> {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    syms.lines()
+fn form_fields(metadata: &Metadata, form_name: &str) -> Vec<GeneratedFormField> {
+    let syms = metadata;
+    syms.records
+        .iter()
         .filter_map(|line| {
-            let mut fields = line.split('\t');
+            let mut fields = line.iter().map(String::as_str);
             if !matches!(fields.next(), Some("form_field")) {
                 return None;
             }
@@ -607,21 +631,20 @@ fn rust_ident(name: &str) -> Option<String> {
     Some(out)
 }
 
-fn missing_handle_params(path: &PathBuf, ident: &str, function: &ItemFn) -> Vec<String> {
+fn missing_handle_params(metadata: &Metadata, ident: &str, function: &ItemFn) -> Vec<String> {
     let args = handler_arg_names(function);
-    handle_params(path, ident)
+    handle_params(metadata, ident)
         .into_iter()
         .filter(|param| !args.contains(param))
         .collect()
 }
 
-fn handle_params(path: &PathBuf, ident: &str) -> Vec<String> {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    syms.lines()
+fn handle_params(metadata: &Metadata, ident: &str) -> Vec<String> {
+    let syms = metadata;
+    syms.records
+        .iter()
         .filter_map(|line| {
-            let mut fields = line.split('\t');
+            let mut fields = line.iter().map(String::as_str);
             if !matches!(fields.next(), Some("handle_param")) {
                 return None;
             }
@@ -765,16 +788,16 @@ fn component_registration_call(
 }
 
 fn component_contract_errors(
-    path: &PathBuf,
+    metadata: &Metadata,
     component: Option<&str>,
     items: &[Item],
 ) -> Vec<String> {
-    let generated = syms_handles(path, component);
+    let generated = syms_handles(metadata, component);
     let implemented = component_handler_names(items);
     let mut errors = Vec::new();
 
     if let Some(component) = component.filter(|_| !implemented.is_empty() && generated.is_empty()) {
-        let available = syms_components(path);
+        let available = syms_components(metadata);
         let repair = if available.is_empty() {
             "no generated components with handles are available; add a data-hemx-handle to the component template or check build.rs generation".to_owned()
         } else {
@@ -822,11 +845,11 @@ fn component_contract_errors(
 
 #[cfg(test)]
 fn missing_component_handlers(
-    path: &PathBuf,
+    metadata: &Metadata,
     component: Option<&str>,
     items: &[Item],
 ) -> Vec<String> {
-    component_contract_errors(path, component, items)
+    component_contract_errors(metadata, component, items)
         .into_iter()
         .find_map(|error| {
             error
@@ -896,13 +919,12 @@ fn has_handler_attr(function: &ItemFn) -> bool {
     })
 }
 
-fn syms_handles(path: &PathBuf, component: Option<&str>) -> Vec<String> {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    syms.lines()
+fn syms_handles(metadata: &Metadata, component: Option<&str>) -> Vec<String> {
+    let syms = metadata;
+    syms.records
+        .iter()
         .filter_map(|line| {
-            let mut fields = line.split('\t');
+            let mut fields = line.iter().map(String::as_str);
             if !matches!(fields.next(), Some("handle")) {
                 return None;
             }
@@ -917,14 +939,13 @@ fn syms_handles(path: &PathBuf, component: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn syms_components(path: &PathBuf) -> Vec<String> {
-    let Ok(syms) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+fn syms_components(metadata: &Metadata) -> Vec<String> {
+    let syms = metadata;
     let mut components = syms
-        .lines()
+        .records
+        .iter()
         .filter_map(|line| {
-            let mut fields = line.split('\t');
+            let mut fields = line.iter().map(String::as_str);
             matches!(fields.next(), Some("handle"))
                 .then(|| fields.next())
                 .flatten()
@@ -944,25 +965,33 @@ fn symbol_component(symbol: &str) -> Option<&str> {
         .strip_suffix(".heml")
 }
 
-fn compile_error(message: &str) -> TokenStream {
-    quote!(compile_error!(#message);).into()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        add_app_registry_helper, add_component_register_helper, component_contract_errors,
-        component_handler_names, component_registration_call, form_contract_errors,
-        form_decode_fields, form_fields, form_impl_generics, form_model_type, form_resource_id,
-        generic_inner_type, handle_params, handle_requires_form, handler_arg_names,
-        handler_form_model_type, handler_syms_path, has_form_param, has_non_unit_return,
-        is_type_named, join_contract_errors, missing_component_handlers,
-        missing_form_generated_files_message, missing_handle_params,
-        missing_handler_generated_files_message, parser_type, returns_result, rust_ident,
-        symbol_component, syms_components, syms_contains_handle, syms_handles, ComponentHandler,
-    };
+    use super::*;
     use quote::{quote, ToTokens};
     use syn::{parse_quote, ItemFn, Type};
+
+    #[test]
+    fn malformed_metadata_is_not_an_empty_contract() {
+        let path =
+            std::env::temp_dir().join(format!("hemx-malformed-metadata-{}", std::process::id()));
+        for source in [
+            "",
+            "unknown-header\n",
+            "hemx-syms-v1\nform\n",
+            "hemx-syms-v1\nform\tpage.heml::form\tform\tbad\n",
+            "hemx-syms-v1\nform_field\tprofile\tname\tnot-bool\tfalse\n",
+            "hemx-syms-v1\nform_field\tprofile\tbad name\ttrue\tfalse\n",
+            "hemx-syms-v1\nhandle_param\n",
+        ] {
+            std::fs::write(&path, source).unwrap();
+            let error = Metadata::read(&path).unwrap_err();
+            let source = path.display().to_string();
+            assert!(error.contains(&source));
+            assert!(error.contains("at line"));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn handler_form_model_accepts_documented_qualified_spellings() {
@@ -985,25 +1014,10 @@ mod tests {
 
     #[test]
     fn generated_file_and_form_helpers_preserve_exact_contracts() {
-        assert_eq!(
-            missing_handler_generated_files_message(),
-            "#[hemx::handler] requires generated hemx files; add hemx_build::app().run()? to build.rs or run inside a Cargo crate"
-        );
-        assert_eq!(
-            missing_form_generated_files_message(),
-            "#[hemx::form] requires generated hemx files; add hemx_build::app().run()? to build.rs or run inside a Cargo crate"
-        );
-        assert_eq!(
-            handler_syms_path(None).unwrap_err(),
-            missing_handler_generated_files_message()
-        );
         let missing = std::env::temp_dir().join("hemx-derive-missing-symbols");
-        assert_eq!(
-            handler_syms_path(Some(missing)).unwrap_err(),
-            "#[hemx::handler] could not find generated hemx symbols; add hemx_build::app().run()? to build.rs or check template generation"
-        );
-        let existing = std::env::current_exe().unwrap();
-        assert_eq!(handler_syms_path(Some(existing.clone())).unwrap(), existing);
+        let error = Metadata::read(&missing).unwrap_err();
+        assert!(error.contains(&missing.display().to_string()));
+        assert!(error.contains("cannot read generated metadata"));
         assert_eq!(
             join_contract_errors(&["first".into(), "second".into()]),
             "first; second"
@@ -1032,16 +1046,31 @@ mod tests {
             std::env::temp_dir().join(format!("hemx-derive-form-symbols-{}", std::process::id()));
         std::fs::write(
             &path,
-            "hemx-syms-v1\nform\tprofile.heml::profile\tprofile\t42\nform\nform\tbroken\nform\tmissing-id\tmissing-id\nform\tother.heml::other\tother\tbad\nform_field\tprofile\tname\ttrue\tfalse\nform_field\nform_field\tprofile\nform_field\tprofile\tbad name\tfalse\tfalse\nform_field\tprofile\ttags\tfalse\ttrue\nform_field\tprofile\tbad-name\tfalse\tfalse\nform_field\tother\tignored\tfalse\tfalse\n",
+            "hemx-syms-v1\nform\tprofile.heml::profile\tprofile\t42\nform_field\tprofile\tname\ttrue\tfalse\nform_field\tprofile\ttags\tfalse\ttrue\nform_field\tprofile\tbad-name\tfalse\tfalse\nform_field\tother\tignored\tfalse\tfalse\n",
         )
         .unwrap();
-        assert_eq!(form_resource_id(&path, "profile"), Some(42));
-        assert_eq!(form_resource_id(&path, "missing"), None);
-        assert_eq!(form_resource_id(&path, "broken"), None);
-        assert_eq!(form_resource_id(&path, "missing-id"), None);
-        assert_eq!(form_resource_id(&path, "other"), None);
+        assert_eq!(
+            form_resource_id(&Metadata::read(&path).unwrap(), "profile"),
+            Some(42)
+        );
+        assert_eq!(
+            form_resource_id(&Metadata::read(&path).unwrap(), "missing"),
+            None
+        );
+        assert_eq!(
+            form_resource_id(&Metadata::read(&path).unwrap(), "broken"),
+            None
+        );
+        assert_eq!(
+            form_resource_id(&Metadata::read(&path).unwrap(), "missing-id"),
+            None
+        );
+        assert_eq!(
+            form_resource_id(&Metadata::read(&path).unwrap(), "other"),
+            None
+        );
 
-        let fields = form_fields(&path, "profile");
+        let fields = form_fields(&Metadata::read(&path).unwrap(), "profile");
         assert_eq!(fields.len(), 3);
         assert_eq!(fields[0].ident, "name");
         assert!(fields[0].required);
@@ -1050,10 +1079,9 @@ mod tests {
         assert!(!fields[1].required);
         assert!(fields[1].multiple);
         assert_eq!(fields[2].ident, "bad_name");
-        assert!(form_fields(&path, "missing").is_empty());
+        assert!(form_fields(&Metadata::read(&path).unwrap(), "missing").is_empty());
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(form_resource_id(&path, "profile"), None);
-        assert!(form_fields(&path, "profile").is_empty());
+        assert!(Metadata::read(&path).is_err());
 
         let string: Type = parse_quote!(String);
         let qualified: Type = parse_quote!(std::string::String);
@@ -1128,10 +1156,9 @@ mod tests {
                 first: String,
             }
         );
-        assert_eq!(
-            form_contract_errors(&path, "profile", &missing),
-            vec!["#[hemx::form] could not find generated hemx symbols; add hemx_build::app().run()? to build.rs or check template generation"]
-        );
+        assert!(Metadata::read(&path)
+            .unwrap_err()
+            .contains(&path.display().to_string()));
 
         std::fs::write(
             &path,
@@ -1139,14 +1166,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            form_contract_errors(&path, "unknown", &missing),
+            form_contract_errors(&Metadata::read(&path).unwrap(), "unknown", &missing),
             vec!["unknown hemx form `unknown`; add data-hemx-form=\"unknown\" to a template or rename this form binding"]
         );
         let tuple: syn::ItemStruct = parse_quote!(
             struct Profile(String);
         );
         assert_eq!(
-            form_contract_errors(&path, "profile", &tuple),
+            form_contract_errors(&Metadata::read(&path).unwrap(), "profile", &tuple),
             vec!["hemx form `profile` must be a struct with named fields"]
         );
         let mismatched: syn::ItemStruct = parse_quote!(
@@ -1157,7 +1184,7 @@ mod tests {
             }
         );
         assert_eq!(
-            form_contract_errors(&path, "profile", &mismatched),
+            form_contract_errors(&Metadata::read(&path).unwrap(), "profile", &mismatched),
             vec![
                 "hemx form `profile` field `first` accepts one value and must not be Vec<_>",
                 "hemx form `profile` is missing field `second` for form control `second`",
@@ -1173,13 +1200,15 @@ mod tests {
                 required_name: String,
             }
         );
-        let decoded = form_decode_fields(&path, "profile", &decode_struct)
-            .into_iter()
-            .map(|tokens| tokens.to_string())
-            .collect::<Vec<_>>();
+        let decoded =
+            form_decode_fields(&Metadata::read(&path).unwrap(), "profile", &decode_struct)
+                .into_iter()
+                .map(|tokens| tokens.to_string())
+                .collect::<Vec<_>>();
         assert_eq!(decoded.len(), 3);
-        assert!(decoded[0].contains("Some (__hemx_value) => Some"));
-        assert!(decoded[0].contains("None => None"));
+        // An optional field decodes absent and blank values as `None`.
+        let optional = decoded[0].contains("optional_form_value :: < String >");
+        assert!(optional, "{}", decoded[0]);
         assert!(decoded[1].contains("collect :: < Result < Vec < _ > , _ >> () ?"));
         assert!(decoded[2].contains("missing form field"));
 
@@ -1218,36 +1247,50 @@ mod tests {
         let path = std::env::temp_dir().join("hemx-derive-syms-test.syms");
         std::fs::write(
             &path,
-            "hemx-syms-v1\nslot\ttemplates/a.heml::count\tcount\t1\nhandle\ttemplates/z.heml::archive\tarchive\t3\nhandle\ttemplates/a.heml::create\tcreate\t2\nhandle\ttemplates/a.heml::delete\tdelete\t4\nhandle\ttemplates/a.heml::create\tcreate-again\t5\nhandle\thas-no-component\tignored\t6\nhandle\nhandle_form\tcreate\tnew_todo\nhandle_param\tcreate\ttodo_id\n",
+            "hemx-syms-v1\nslot\ttemplates/a.heml::count\tcount\t1\nhandle\ttemplates/z.heml::archive\tarchive\t3\nhandle\ttemplates/a.heml::create\tcreate\t2\nhandle\ttemplates/a.heml::delete\tdelete\t4\nhandle\ttemplates/a.heml::create\tcreate-again\t5\nhandle\thas-no-component\tignored\t6\nhandle_form\tcreate\tnew_todo\nhandle_param\tcreate\ttodo_id\n",
         )
         .unwrap();
 
-        assert!(syms_contains_handle(&path, "create"));
-        assert!(!syms_contains_handle(&path, "missing"));
-        assert!(handle_requires_form(&path, "create"));
-        assert!(!handle_requires_form(&path, "missing"));
-        assert_eq!(handle_params(&path, "create"), vec!["todo_id"]);
-        assert!(handle_params(&path, "missing").is_empty());
+        assert!(syms_contains_handle(
+            &Metadata::read(&path).unwrap(),
+            "create"
+        ));
+        assert!(!syms_contains_handle(
+            &Metadata::read(&path).unwrap(),
+            "missing"
+        ));
+        assert!(handle_requires_form(
+            &Metadata::read(&path).unwrap(),
+            "create"
+        ));
+        assert!(!handle_requires_form(
+            &Metadata::read(&path).unwrap(),
+            "missing"
+        ));
         assert_eq!(
-            syms_handles(&path, Some("a")),
+            handle_params(&Metadata::read(&path).unwrap(), "create"),
+            vec!["todo_id"]
+        );
+        assert!(handle_params(&Metadata::read(&path).unwrap(), "missing").is_empty());
+        assert_eq!(
+            syms_handles(&Metadata::read(&path).unwrap(), Some("a")),
             vec!["create", "delete", "create-again"]
         );
         assert_eq!(
-            syms_handles(&path, None),
+            syms_handles(&Metadata::read(&path).unwrap(), None),
             vec!["archive", "create", "delete", "create-again", "ignored"]
         );
-        assert_eq!(syms_components(&path), vec!["a", "z"]);
+        assert_eq!(
+            syms_components(&Metadata::read(&path).unwrap()),
+            vec!["a", "z"]
+        );
         assert_eq!(symbol_component("templates/a.heml::create"), Some("a"));
         assert_eq!(symbol_component("a.heml::create"), Some("a"));
         assert_eq!(symbol_component("a.html::create"), None);
         assert_eq!(symbol_component("a.heml"), None);
 
         let _ = std::fs::remove_file(&path);
-        assert!(
-            syms_contains_handle(&path, "create"),
-            "missing generated symbols defer to the dedicated generated-file diagnostic"
-        );
-        assert!(!handle_requires_form(&path, "create"));
+        assert!(Metadata::read(&path).is_err());
     }
 
     #[test]
@@ -1337,12 +1380,22 @@ mod tests {
             }
         );
 
-        assert!(missing_handle_params(&path, "show", &complete).is_empty());
-        assert_eq!(missing_handle_params(&path, "show", &missing), vec!["mode"]);
-        assert!(missing_handle_params(&path, "unknown", &missing).is_empty());
+        assert!(
+            missing_handle_params(&Metadata::read(&path).unwrap(), "show", &complete).is_empty()
+        );
+        assert_eq!(
+            missing_handle_params(&Metadata::read(&path).unwrap(), "show", &missing),
+            vec!["mode"]
+        );
+        assert!(
+            missing_handle_params(&Metadata::read(&path).unwrap(), "unknown", &missing).is_empty()
+        );
 
-        std::fs::write(&path, "handle_param\nhandle_param\tshow\tmode\n").unwrap();
-        assert_eq!(handle_params(&path, "show"), vec!["mode"]);
+        std::fs::write(&path, "hemx-syms-v1\nhandle_param\tshow\tmode\n").unwrap();
+        assert_eq!(
+            handle_params(&Metadata::read(&path).unwrap(), "show"),
+            vec!["mode"]
+        );
 
         let patterns: ItemFn = parse_quote! {
             fn patterns(self, named: String, (left, right): (u8, u8), _: bool) {}
@@ -1420,22 +1473,16 @@ mod tests {
 
         assert_eq!(component_handler_names(&items), vec!["create"]);
         assert_eq!(
-            missing_component_handlers(&path, None, &items),
+            missing_component_handlers(&Metadata::read(&path).unwrap(), None, &items),
             vec!["delete", "archive"]
         );
         assert_eq!(
-            missing_component_handlers(&path, Some("a"), &items),
+            missing_component_handlers(&Metadata::read(&path).unwrap(), Some("a"), &items),
             vec!["delete"]
         );
 
         let _ = std::fs::remove_file(&path);
-        assert_eq!(
-            component_contract_errors(&path, Some("missing"), &items),
-            vec![
-                "#[hemx::component(\"missing\")] does not match any generated handles; no generated components with handles are available; add a data-hemx-handle to the component template or check build.rs generation",
-                "#[hemx::component] handler(s) not declared by this component's generated handles: create; move them to the matching component module or add data-hemx-handle in .heml",
-            ]
-        );
+        assert!(Metadata::read(&path).is_err());
     }
 
     #[test]

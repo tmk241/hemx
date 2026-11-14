@@ -6,14 +6,21 @@ resource metadata. Rust assertions check the browser's observations; compiling
 this crate alone does **not** execute those assertions.
 
 ```console
-cargo run --locked -p hemx-browser-test
+sh tests/browser/run.sh firefox
+sh tests/browser/run.sh chromium
+sh tests/browser/run.sh webkit
 ```
 
-Open the printed loopback URL in a fresh, disposable browser profile within
-60 seconds. A reused profile can serve a cached runtime from an earlier run;
-only a fresh profile tests the bundle this build serves. The suite passes in
-current Firefox, Chromium and WebKit (Playwright's Safari 27.2 engine), for
-example headless:
+`run.sh` starts the fixture, opens it in a fresh profile and exits with the
+suite's status; CI runs it in Firefox, Chrome and WebKit. WebKit runs in
+Playwright's official image (podman or docker) because it needs that Ubuntu
+release's libraries. Any other launcher command
+receives the URL as its last argument. By hand, `cargo run --locked -p
+hemx-browser-test` prints the URL; open it in a fresh, disposable browser
+profile within 60 seconds. A reused profile can serve a cached runtime from an earlier run;
+only a fresh profile tests the bundle this build serves. Run it in current
+Firefox, Chromium and WebKit (for example Playwright's Safari engine); by hand,
+headless:
 `firefox --headless --no-remote --profile "$(mktemp -d)" URL` or
 `chromium --headless=new --user-data-dir="$(mktemp -d)" URL`.
 Without native `moveBefore` (Safari today) the positive movement case checks
@@ -67,6 +74,3 @@ Observations live in `probe.js` and the topic modules it loads
 `src/lib.rs` and its `*_cases.rs` modules. Wait for observable asynchronous
 completion; a single zero-delay timer does not establish that a streamed
 response or navigation has finished.
-
-`futures-util` is a dependency of this unpublished
-fixture only; it is not a dependency of the published Hemx packages.

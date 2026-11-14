@@ -110,7 +110,7 @@ pub fn app() -> Router {
 async fn index(State(counter): State<Counter>) -> PageResponse {
     let count = *counter.lock().expect("counter lock poisoned");
     // Templates are lowered when they compile: rendering already yields final
-    // resource markers and the hidden __h / __b fields. The rendered Html knows
-    // its build, which the page response stamps on each root.
+    // resource markers, the hidden __h / __b fields and each root's build. The
+    // page response names that build in its header.
     PageResponse::full(heml::render(&Page::new(count)))
 }

@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -127,6 +127,10 @@ impl TestProcessBuilder {
         let readiness_description = readiness.description();
 
         self.command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // The child leads its own process group, so cleanup also ends the
+        // processes it starts (a launcher's server), which share its pipes.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut self.command, 0);
         let mut child = self.command.spawn().map_err(|source| ProcessError::Spawn {
             label: self.label.clone(),
             source,
@@ -162,7 +166,12 @@ impl TestProcessBuilder {
                 label: self.label.clone(),
                 source,
             })? {
-                process.finish_capture();
+                // End whatever the exited child left running before draining
+                // the pipes those processes may still hold.
+                process.shutdown().map_err(|source| ProcessError::Monitor {
+                    label: self.label.clone(),
+                    source,
+                })?;
                 return Err(ProcessError::EarlyExit {
                     status,
                     failure: Box::new(ProcessFailure {
@@ -223,21 +232,6 @@ impl TestProcess {
         TestProcessBuilder::new(command)
     }
 
-    /// Compatibility entry point for TCP-ready processes.
-    pub fn start(
-        command: Command,
-        label: impl Into<String>,
-        address: &str,
-        timeout: Duration,
-    ) -> io::Result<Self> {
-        Self::builder(command)
-            .label(label)
-            .tcp(address)
-            .timeout(timeout)
-            .start()
-            .map_err(ProcessError::into_io)
-    }
-
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
@@ -279,22 +273,27 @@ impl TestProcess {
         Ok(status)
     }
 
-    /// Kill a running child, wait for it, and drain output. Calling this more
-    /// than once is harmless.
+    /// Kill a running child and every process it started (on Unix, its
+    /// process group), wait for it, and drain output. Calling this more than
+    /// once is harmless. The child stays owned until it is reaped, so a failed
+    /// attempt can be retried and `Drop` still cleans up.
     pub fn shutdown(&mut self) -> io::Result<()> {
-        if let Some(mut child) = self.child.take() {
-            let status = match child.try_wait()? {
-                Some(status) => status,
-                None => {
-                    if let Err(error) = child.kill() {
-                        if error.kind() != io::ErrorKind::InvalidInput {
-                            return Err(error);
-                        }
+        if let Some(child) = self.child.as_mut() {
+            if self.exit_status.is_none() {
+                // Signal the group before reaping its leader, so the group id
+                // cannot have been reused by an unrelated process.
+                kill_group(child)?;
+                if let Err(error) = child.kill() {
+                    if error.kind() != io::ErrorKind::InvalidInput {
+                        return Err(error);
                     }
-                    child.wait()?
                 }
-            };
-            self.exit_status = Some(status);
+                self.exit_status = Some(child.wait()?);
+            } else {
+                // The leader exited and was reaped: end what it left running.
+                kill_group(child)?;
+            }
+            self.child = None;
         }
         self.finish_capture();
         Ok(())
@@ -358,16 +357,6 @@ impl ProcessError {
             label: label.to_owned(),
             message: message.to_owned(),
         }
-    }
-
-    fn into_io(self) -> io::Error {
-        let kind = match &self {
-            Self::Spawn { source, .. } | Self::Monitor { source, .. } => source.kind(),
-            Self::TimedOut { .. } => io::ErrorKind::TimedOut,
-            Self::Configuration { .. } => io::ErrorKind::InvalidInput,
-            Self::EarlyExit { .. } => io::ErrorKind::Other,
-        };
-        io::Error::new(kind, self)
     }
 }
 
@@ -532,13 +521,21 @@ fn probe_http(socket: SocketAddr, host: &str, path: &str, timeout: Duration) -> 
 struct CapturedOutput {
     buffer: Arc<Mutex<CapturedBuffer>>,
     reader: Option<JoinHandle<()>>,
+    finished: mpsc::Receiver<()>,
 }
+
+/// How long cleanup waits for a stream to close after the process group was
+/// killed. A process that escaped the group (for example with `setsid`) can
+/// keep a pipe open forever; cleanup then stops reading instead of hanging.
+const DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
 impl CapturedOutput {
     fn spawn(mut stream: impl Read + Send + 'static, limit: usize) -> Self {
         let buffer = Arc::new(Mutex::new(CapturedBuffer::new(limit)));
         let reader_buffer = Arc::clone(&buffer);
+        let (done, finished) = mpsc::channel();
         let reader = thread::spawn(move || {
+            let _done = Finished(done);
             let mut chunk = [0_u8; 4096];
             loop {
                 match stream.read(&mut chunk) {
@@ -553,6 +550,7 @@ impl CapturedOutput {
         Self {
             buffer,
             reader: Some(reader),
+            finished,
         }
     }
 
@@ -565,8 +563,20 @@ impl CapturedOutput {
 
     fn finish(&mut self) {
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            // Disconnected means the reader ended; a timeout leaves it detached.
+            if self.finished.recv_timeout(DRAIN_LIMIT) != Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = reader.join();
+            }
         }
+    }
+}
+
+/// Signals the end of a reader thread when dropped, also on panic.
+struct Finished(mpsc::Sender<()>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
     }
 }
 
@@ -610,4 +620,28 @@ fn output_section(name: &str, output: &str) -> String {
     } else {
         format!("\n{name}:\n{output}")
     }
+}
+
+/// Send SIGKILL to the child's process group, which it leads (see `start`).
+/// A group without members left is already gone.
+#[cfg(unix)]
+fn kill_group(child: &Child) -> io::Result<()> {
+    let group = libc::pid_t::try_from(child.id())
+        .map_err(|_| io::Error::other("child process id out of range"))?;
+    // SAFETY: kill(2) takes plain integers; a negative pid names a group.
+    if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Without process groups only the direct child is killed (`Child::kill`).
+#[cfg(not(unix))]
+fn kill_group(_: &Child) -> io::Result<()> {
+    Ok(())
 }

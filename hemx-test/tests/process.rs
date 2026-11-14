@@ -189,22 +189,6 @@ fn explicit_shutdown_and_drop_after_panic_reap_the_child() {
 }
 
 #[test]
-fn compatibility_start_still_waits_for_tcp_and_reaps() {
-    let address = unused_loopback_addr();
-    let mut command = current_test_command("helper_process_listens");
-    command.env("HEMX_TEST_PROCESS_ADDR", &address);
-    let process = TestProcess::start(
-        command,
-        "compatibility helper",
-        &address,
-        Duration::from_secs(2),
-    )
-    .unwrap();
-    drop(process);
-    wait_until_closed(&address);
-}
-
-#[test]
 fn helper_process_listens() {
     let Ok(address) = std::env::var("HEMX_TEST_PROCESS_ADDR") else {
         return;
@@ -272,4 +256,84 @@ fn helper_process_sleeps() {
         println!("sleeping helper started");
         std::thread::sleep(Duration::from_secs(10));
     }
+}
+
+/// Whether a process id still names a live (not yet reaped) process.
+#[cfg(unix)]
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// The pid a launcher helper printed for the descendant it left running.
+#[cfg(unix)]
+fn descendant_pid(output: &str) -> i32 {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("descendant "))
+        .and_then(|pid| pid.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no descendant pid in {output:?}"))
+}
+
+#[cfg(unix)]
+fn wait_until_gone(pid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !alive(pid)
+}
+
+// A launcher that starts a long-lived process sharing its output pipes must
+// not make cleanup hang or leave that process running.
+#[cfg(unix)]
+#[test]
+fn cleanup_ends_descendants_that_share_the_output_pipes() {
+    let address = unused_loopback_addr();
+    let mut process = TestProcess::builder(current_test_command("helper_process_launches"))
+        .env("HEMX_TEST_PROCESS_ADDR", &address)
+        .tcp(&address)
+        .timeout(Duration::from_secs(5))
+        .start()
+        .unwrap();
+    assert!(captured_stdout_eventually(&process, "descendant "));
+    let descendant = descendant_pid(&process.stdout());
+    let started = Instant::now();
+    process.shutdown().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(wait_until_gone(descendant));
+
+    // The same holds when the launcher exits on its own before it is ready.
+    let started = Instant::now();
+    let error = TestProcess::builder(current_test_command("helper_process_launches"))
+        .env("HEMX_TEST_PROCESS_LAUNCH_ONLY", "1")
+        .tcp(unused_loopback_addr())
+        .timeout(Duration::from_secs(5))
+        .start()
+        .unwrap_err();
+    let ProcessError::EarlyExit { failure, .. } = error else {
+        panic!("expected an early exit, got {error}");
+    };
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(wait_until_gone(descendant_pid(&failure.stdout)));
+}
+
+#[test]
+// The descendant is deliberately left running: cleanup must end it.
+#[allow(clippy::zombie_processes)]
+fn helper_process_launches() {
+    if std::env::var_os("HEMX_TEST_PROCESS_ADDR").is_none()
+        && std::env::var_os("HEMX_TEST_PROCESS_LAUNCH_ONLY").is_none()
+    {
+        return;
+    }
+    // The descendant inherits stdout and stderr, as a launched server does.
+    let descendant = Command::new("sleep").arg("30").spawn().unwrap();
+    println!("descendant {}", descendant.id());
+    if std::env::var_os("HEMX_TEST_PROCESS_LAUNCH_ONLY").is_some() {
+        return;
+    }
+    let address = std::env::var("HEMX_TEST_PROCESS_ADDR").unwrap();
+    let _listener = TcpListener::bind(address).expect("bind launcher listener");
+    std::thread::sleep(Duration::from_secs(10));
 }

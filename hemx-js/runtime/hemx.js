@@ -25,6 +25,7 @@
   const busyStates = new WeakMap();
   const disabledStates = new WeakMap();
   const sseSources = new WeakMap();
+  const endedStreams = new WeakMap();
   const boundRoots = new WeakSet();
   const dragKeys = new WeakMap();
   const activeRequests = new Set();
@@ -33,13 +34,17 @@
   const ledgerActions = new Set();
   const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
   const forms = createForms(dom, rootOf,
-    (form, source) => handlesEvent(form, "submit") && Boolean(
+    (form, source) => dom.attr(rootOf(form), BUILD) !== null && handlesEvent(form, "submit") && Boolean(
       formHandleId(form) || (ownsSubmitter(form, source) && handleId(source)) ||
-      pageFormHistoryMode(source, form) || boostRoot(form)),
+      (forms.submission(form, source).method === "GET" && boosted(form))),
     (form, source, capture) => schedule(form, "submit", source, capture));
   const isSubmitter = forms.isSubmitter;
 
+  // Hiding the page ends this page lifetime: its requests stop, and work queued
+  // behind them never starts, even if the page is restored from the BFCache.
+  let pageLifetime = 0;
   window.addEventListener("pagehide", () => {
+    pageLifetime += 1;
     for (const controller of activeRequests) {
       controller.abort(new DOMException("hemx request cancelled because page is hidden", "AbortError"));
     }
@@ -258,20 +263,20 @@
     return isSubmitter(source) ? new FormData(form, source) : new FormData(form);
   }
 
-  function pageFormHistoryMode(source, form) {
-    return historyMode(source, null) || historyMode(form, null) || historyMode(boostRoot(form), null);
+  // A link or GET form navigates partially when it, or an element around it in
+  // its root, carries data-hemx-boost. POST forms are enhanced only
+  // as generated actions.
+  function boosted(el) {
+    return Boolean(el && closestInRoot(el, rootOf(el), (node) => dom.has(node, "data-hemx-boost")));
   }
 
-  function boostRoot(el) {
-    return el && closestInRoot(dom.parentElement(el), rootOf(el), (node) => dom.has(node, "data-hemx-boost"));
-  }
-
-  function historyMode(el, fallback) {
-    if (!el) return fallback;
-    const value = dom.attr(el, "data-hemx-history") || dom.attr(el, "data-hemx-nav") || "";
-    if (value === "push" || value === "replace" || value === "none") return value;
-    if (dom.has(el, "data-hemx-history") || dom.has(el, "data-hemx-nav")) return fallback || "push";
-    return fallback;
+  // data-hemx-history on the submitter, or on the link or form or an element
+  // around it, chooses `replace`; anything else pushes. It never enables
+  // enhancement by itself.
+  function historyFor(el, source) {
+    const holder = source && source !== el && dom.has(source, "data-hemx-history") ? source
+      : closestInRoot(el, rootOf(el), (node) => dom.has(node, "data-hemx-history"));
+    return holder && dom.attr(holder, "data-hemx-history").trim() === "replace" ? "replace" : "push";
   }
 
   // A rejected response is never read. Cancel its body so the stream and
@@ -354,7 +359,8 @@
 
   async function send(el, eventName, source = el, capture) {
     const owner = rootOf(el);
-    if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || !owner) return;
+    if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || !owner || !isBuilt(owner)) return;
+    const lifetime = pageLifetime;
     try {
       if (dom.attr(el, "data-hemx-confirm") && !confirm(dom.attr(el, "data-hemx-confirm"))) return;
       const target = formOwner(el) || el;
@@ -367,7 +373,7 @@
       // Capture successful controls once, at submission, also for queued work.
       const { form, data, submission } = formDataFor(el, eventName, source, capture);
       const { action, method, enctype } = submission;
-      const mode = method === "GET" && form && (pageFormHistoryMode(source, form) || "push");
+      const mode = method === "GET" && form && historyFor(form, source);
       const body = method === "GET" || method === "HEAD" ? undefined : requestBody(data, enctype === "multipart/form-data");
       const headers = { "X-HEMX-Partial": "1", "Accept": "application/hemx, text/html" };
       if (body instanceof URLSearchParams) headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
@@ -387,7 +393,7 @@
         const done = new Promise((resolve) => { finish = resolve; });
         try {
           for (let resend = false; ; resend = true) {
-            if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner) return;
+            if (lifetime !== pageLifetime || !dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner || !isBuilt(owner)) return;
             const abort = new AbortController();
             const timeout = setTimeout(
               () => abort.abort(new DOMException(`hemx request timed out after ${timeoutMs} ms`, "TimeoutError")),
@@ -462,29 +468,113 @@
     }
   }
 
+  // Partial navigation fetches only this origin's HTTP(S) pages, whose answers
+  // the root can check by build. Another origin is an ordinary navigation; any
+  // other scheme (javascript:, data:) is never navigated to at all.
+  function navigationUrl(href) {
+    const url = new URL(href, document.baseURI);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new Error(`hemx navigation requires an HTTP(S) URL, not ${url.protocol}`);
+    }
+    return url;
+  }
+
+  // One navigation per root: a later one (or a history refetch) supersedes an
+  // earlier one, whose response must never land after it.
+  const navigations = new WeakMap();
+  function beginNavigation(root, signal) {
+    navigations.get(root)?.abort(new DOMException("hemx navigation superseded", "AbortError"));
+    const controller = new AbortController();
+    navigations.set(root, controller);
+    activeRequests.add(controller);
+    if (signal?.aborted) controller.abort(signal.reason);
+    else signal?.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+    return controller;
+  }
+
+  function endNavigation(root, controller) {
+    activeRequests.delete(controller);
+    if (navigations.get(root) === controller) navigations.delete(root);
+  }
+
+  // History entries name the root they belong to, never its HTML, so going
+  // back refetches into that root.
+  function rootLocator(root) {
+    const id = dom.attr(root, "id");
+    if (id) return { id };
+    const name = dom.attr(root, ROOT);
+    const named = roots().filter((node) => dom.attr(node, ROOT) === name && !closestRootAncestor(node));
+    return named.length === 1 && named[0] === root ? { name } : null;
+  }
+
+  function rootFromLocator(locator) {
+    if (!locator || typeof locator !== "object") return null;
+    const found = roots().filter(isBuilt).filter((node) => typeof locator.id === "string"
+      ? attrEquals(node, "id", locator.id)
+      : typeof locator.name === "string" && dom.attr(node, ROOT) === locator.name && !closestRootAncestor(node));
+    return found.length === 1 ? found[0] : null;
+  }
+
+  // The page (path and query; the fragment is not another page) whose content
+  // the document shows, and the root that put it there by navigating.
+  const pageOf = (url) => url.pathname + url.search;
+  let shown = { page: pageOf(location), root: null };
+
+  // The history state that marks an entry as this root's, keeping any plain
+  // object state of the application; `null` when the state is something else
+  // that cannot carry the mark without changing it.
+  function markedState(state, root) {
+    const mark = { hemx: true, root: rootLocator(root) };
+    if (state === null || state === undefined) return mark;
+    if (typeof state === "object" && Object.getPrototypeOf(state) === Object.prototype) return { ...state, ...mark };
+    return null;
+  }
+
   async function navigateUrl(href, root, mode = "replace", finishPending, signal) {
+    const navigation = beginNavigation(root, signal);
     try {
-      const response = await fetch(href, {
-        headers: { "X-HEMX-Partial": "1", "Accept": "text/html" },
-        credentials: "same-origin", signal,
-      });
-      requireUsable(response, root);
-      const result = await applyResponse(response, root, finishPending);
-      if (result === "navigating") return true;
-      if (!result) {
-        fallbackNavigation(href, mode);
+      const url = navigationUrl(href);
+      // Another origin, or an entry being left that cannot be marked for its
+      // way back, is an ordinary navigation.
+      if (url.origin !== location.origin || url.username || url.password ||
+          (mode === "push" && markedState(history.state, root) === null)) {
+        finishPending?.();
+        fallbackNavigation(url.href, mode);
         return true;
       }
-      if (mode === "push") history.pushState({ hemx: true }, "", href);
-      else if (mode === "replace") history.replaceState({ hemx: true }, "", href);
+      const response = await fetch(url.href, {
+        headers: { "X-HEMX-Partial": "1", "Accept": "text/html" },
+        credentials: "same-origin", signal: navigation.signal,
+      });
+      // A superseded navigation has no further effect of any kind: no
+      // content, redirect, fallback or history entry.
+      navigation.signal.throwIfAborted();
+      requireUsable(response, root);
+      // applyResponse checks the signal again after reading the body.
+      const result = await applyResponse(response, root, finishPending, navigation.signal);
+      if (result === "navigating") return true;
+      if (!result) {
+        fallbackNavigation(url.href, mode);
+        return true;
+      }
+      if (mode === "push") {
+        // The entry being left must be able to return to this root as well.
+        history.replaceState(markedState(history.state, root), "");
+        history.pushState(markedState(null, root), "", url.href);
+      } else if (mode === "replace") {
+        history.replaceState(markedState(history.state, root) ?? markedState(null, root), "", url.href);
+      }
+      shown = { page: pageOf(url), root };
       return true;
     } catch (rejection) {
       // Prefer the caller's own abort reason; WebKit rejects with AbortError.
-      const error = signal?.aborted ? signal.reason : rejection;
+      const error = navigation.signal.aborted ? navigation.signal.reason : rejection;
       if (error.name !== "AbortError" && !error.hemxReported) {
         reportError(root, error, "HEMX_REQUEST_FAILED");
       }
       return false;
+    } finally {
+      endNavigation(root, navigation);
     }
   }
 
@@ -520,7 +610,7 @@
     return bytes.buffer;
   }
 
-  async function applyResponse(response, root, finishPending) {
+  async function applyResponse(response, root, finishPending, signal) {
     if (response.status === 204) { finishPending?.(); return true; }
     if (response.redirected) {
       discard(response);
@@ -532,14 +622,25 @@
       discard(response);
       throw staleError(response.status);
     }
+    // A root accepts content only from a response naming its build: any other
+    // answer is not a Hemx page and is never applied to the root.
+    if (!response.headers.has("x-hemx-fingerprint")) {
+      discard(response);
+      finishPending?.();
+      return false;
+    }
     const type = response.headers.get("content-type") || "";
     if (type.includes("text/html")) {
       const html = await response.text();
+      signal?.throwIfAborted();
+      // The root may have changed build while the body was read.
+      if (!compatibleFingerprint(response, root)) { finishPending?.(); throw staleError(response.status); }
       finishPending?.();
       return updateHtml(html, root, response.headers.get("x-hemx-title"));
     }
     if (type.includes("application/hemx")) {
       const bytes = await readWireBody(response);
+      signal?.throwIfAborted();
       finishPending?.();
       // A batch that found its rows drifted is being healed by a refetch; the
       // request itself succeeded.
@@ -555,18 +656,32 @@
     return false;
   }
 
+  // A response naming another build means this page is stale.
   function compatibleFingerprint(response, root) {
     const received = response.headers.get("x-hemx-fingerprint");
-    const expected = root && dom.attr(root, BUILD);
-    return !received || !expected || received === expected;
+    return received === null || received === dom.attr(root, BUILD);
+  }
+
+  // Every root is rendered by a Hemx build, which stamps it. An element that
+  // only carries the root marker is reported once, never bound, and receives
+  // no content: without a build it could not tell a stale answer from a
+  // current one.
+  const unbuiltRoots = new WeakSet();
+  const isBuilt = (root) => dom.attr(root, BUILD) !== null;
+  function built(root) {
+    if (dom.attr(root, BUILD) !== null) return true;
+    if (!unbuiltRoots.has(root)) {
+      unbuiltRoots.add(root);
+      reportError(root, new Error("hemx root has no data-hemx-build; render it from a built template"));
+    }
+    return false;
   }
 
   function applyBatch(buffer, root) {
-    const scope = root || document;
     try {
       return applyDecoded(decodeBatch(buffer), root);
     } catch (error) {
-      reportError(scope, error, "HEMX_BATCH_FAILED");
+      reportError(root, error, "HEMX_BATCH_FAILED");
       return false;
     }
   }
@@ -574,10 +689,9 @@
   // Decoding has already checked every declaration's structure;
   // effects then apply in order and stop at the first failure.
   function applyDecoded(batch, root) {
-    const scope = root || document;
+    const scope = root;
     try {
-      const expected = root && dom.attr(root, BUILD);
-      if (expected && String(batch.fingerprint) !== expected) throw staleError();
+      if (String(batch.fingerprint) !== dom.attr(root, BUILD)) throw staleError();
       for (const op of batch.ops) {
         if (!applyOp(scope, op)) return false;
       }
@@ -639,6 +753,62 @@
     return row;
   }
 
+  // A live row belongs to its collection's root. A nested root or island among
+  // the rows is owned elsewhere and is never reconciled, moved or removed.
+  function liveRowKey(child, seen) {
+    const key = dom.attr(child, KEY);
+    if (key === null) throw new Error("hemx collection children must all be keyed rows");
+    if (dom.has(child, ROOT) || dom.has(child, ISLAND)) throw new Error(`hemx row ${key} belongs to another root or island`);
+    if (seen.has(key)) throw new Error(`hemx ambiguous row ${key}`);
+    return key;
+  }
+
+  // Inserted markup joins native radio groups by name and form owner, and a
+  // checked radio unchecks its peers. Like Morph, fresh content must not make a
+  // group span owners: once inserted, every member, live or fresh, must belong
+  // to the same root or island. Live radios inside `leaving` are about to go.
+  function checkJoinedRadios(parent, nodes, leaving = []) {
+    const isRadio = (el) => dom.localName(el) === "input" && (dom.attr(el, "type") || "").toLowerCase() === "radio";
+    // Ancestors after insertion: up through the fresh markup, then from the
+    // insertion parent; live elements simply use their own ancestors.
+    const ancestors = function* (el) {
+      for (let node = el; node; node = nodes.includes(node) ? parent : dom.parentElement(node)) yield node;
+    };
+    const owner = (el) => {
+      for (const node of ancestors(el)) if (dom.element(node) && (dom.has(node, ROOT) || dom.has(node, ISLAND))) return node;
+      return null;
+    };
+    // The form a radio belongs to after insertion, for fresh and live radios
+    // alike: a `form` attribute may name a form the fresh markup brings or a
+    // live form that is leaving.
+    const formOf = (radio) => {
+      const id = dom.attr(radio, "form");
+      if (id === null) {
+        for (const node of ancestors(radio)) if (dom.element(node) && dom.localName(node) === "form") return node;
+        return null;
+      }
+      const live = document.getElementById(id);
+      const kept = live && !leaving.some((node) => dom.contains(node, live)) ? live : null;
+      let arriving = null;
+      for (const node of nodes) forEachElement(node, (el) => { if (!arriving && dom.attr(el, "id") === id) arriving = el; });
+      if (kept && arriving) throw new Error(`hemx radio form #${id} would be ambiguous`);
+      const named = kept || arriving;
+      return named && dom.localName(named) === "form" ? named : null;
+    };
+    const fresh = [];
+    for (const node of nodes) forEachElement(node, (el) => { if (isRadio(el) && dom.attr(el, "name")) fresh.push(el); });
+    for (const radio of fresh) {
+      const name = dom.attr(radio, "name");
+      const form = formOf(radio);
+      const live = dom.query(document, `input[type="radio"]${dom.attrSelector("name", name)}`)
+        .filter((peer) => !leaving.some((node) => dom.contains(node, peer)) && formOf(peer) === form);
+      const others = fresh.filter((other) => other !== radio && dom.attr(other, "name") === name && formOf(other) === form);
+      if ([...live, ...others].some((peer) => owner(peer) !== owner(radio))) {
+        throw new Error("hemx radio group crosses another root or island");
+      }
+    }
+  }
+
   // Without moveBefore a row can still be reinserted, unless that would lose
   // browser state it holds; then nothing changes.
   function stateError(key) {
@@ -670,17 +840,16 @@
     const container = collectionTarget(scope, op.target);
     if (!container) return missing(scope, op.target);
     const live = new Map();
-    for (const child of dom.children(container)) {
-      const key = dom.attr(child, KEY);
-      if (key === null) throw new Error("hemx collection children must all be keyed rows");
-      if (live.has(key)) throw new Error(`hemx ambiguous row ${key}`);
-      live.set(key, child);
-    }
+    for (const child of dom.children(container)) live.set(liveRowKey(child, live), child);
     const supplied = new Map(op.rows.map(([key, html]) =>
       [key, rowElement(morphing.parse(container, html), op.target, key, ["row", "declared"])]));
     for (const key of op.order) {
       if (!live.has(key) && !supplied.has(key)) throw new Error(`hemx row ${key} has no element`);
     }
+    const declared = new Set(op.order);
+    checkJoinedRadios(container,
+      [...supplied].filter(([key]) => !live.has(key)).map(([, row]) => row),
+      [...live].filter(([key]) => !declared.has(key)).map(([, row]) => row));
     const currentIndex = new Map(Array.from(live.keys(), (key, index) => [key, index]));
     const retained = op.order.filter((key) => live.has(key));
     const stable = stableIndices(retained.map((key) => currentIndex.get(key)));
@@ -697,7 +866,7 @@
       forgetSubtreeOrders(live.get(key));
       live.set(key, morphing.morphElement(live.get(key), row));
     }
-    for (const [key, row] of live) if (!op.order.includes(key)) dom.remove(row);
+    for (const [key, row] of live) if (!declared.has(key)) dom.remove(row);
     let reference = null;
     for (let i = op.order.length - 1; i >= 0; i--) {
       const key = op.order[i];
@@ -777,17 +946,14 @@
     const found = new Map();
     const indexed = op.steps.length + op.rows.length > 16;
     if (indexed) {
-      for (const child of dom.children(container)) {
-        const key = dom.attr(child, KEY);
-        if (found.has(key)) throw new Error(`hemx ambiguous row ${key}`);
-        found.set(key, child);
-      }
+      for (const child of dom.children(container)) found.set(liveRowKey(child, found), child);
     }
     const liveRow = (key) => {
       if (indexed) return found.get(key) || null;
       if (!found.has(key)) {
         const rows = dom.query(container, `:scope > ${dom.attrSelector(KEY, key)}`);
         if (rows.length > 1) throw new Error(`hemx ambiguous row ${key}`);
+        if (rows[0]) liveRowKey(rows[0], found);
         found.set(key, rows[0] || null);
       }
       return found.get(key);
@@ -797,7 +963,7 @@
     const parse = (key) => rowElement(morphing.parse(container, html.get(key)), op.target, key, ["row", "declared"]);
     for (const key of html.keys()) parsed.set(key, parse(key));
     // Preflight on a model: which keys are live after each step.
-    const removed = new Set(), created = new Set(), everRemoved = new Set();
+    const removed = new Set(), created = new Set(), everRemoved = new Set(), everCreated = new Set();
     const alive = (key) => created.has(key) || (!removed.has(key) && liveRow(key) !== null);
     const moving = new Set();
     for (const step of op.steps) {
@@ -814,6 +980,7 @@
           if (!created.has(step.key)) moving.add(step.key);
         } else if (html.has(step.key)) {
           created.add(step.key);
+          everCreated.add(step.key);
         } else {
           throw new Error(`hemx row ${step.key} has no element`);
         }
@@ -823,6 +990,9 @@
       if (!dom.canRelocate(container, liveRow(key)) ||
           (parsed.has(key) && !dom.canRelocate(container, parsed.get(key)))) throw stateError(key);
     }
+    // Every row a step inserts is checked, also one a later step removes again:
+    // while it is in the document it belongs to its radio groups.
+    checkJoinedRadios(container, [...everCreated].map((key) => parsed.get(key)));
     const reconciled = [...html.keys()].filter((key) => !everRemoved.has(key) && liveRow(key));
     for (const key of reconciled) morphing.checkElement(liveRow(key), parsed.get(key));
     // Commit: live rows that stay reconcile in place (a changed tag is a new
@@ -859,8 +1029,8 @@
     return true;
   }
 
-  // A client that missed an update heals by fetching its page again, once
-  //. If the next delta still finds another order before any delta
+  // A client that missed an update heals by fetching its page again, once.
+  // If the next delta still finds another order before any delta
   // applied, refetching will not help: report it instead of looping. Missing
   // capabilities (moveBefore) are not drift and never refetch.
   const DRIFT = "HEMX_ROWS_DRIFT";
@@ -897,6 +1067,7 @@
         const parent = dom.parentNode(target);
         if (!parent) throw new Error("hemx replacement requires a parent");
         const nodes = morphing.parse(parent, op.html);
+        checkJoinedRadios(parent, nodes, [target]);
         dom.replaceWith(target, ...nodes);
       } else if (op.target.scope?.kind === "key") {
         const nodes = morphing.parse(dom.parentNode(target), op.html);
@@ -929,7 +1100,8 @@
       if (!target) return missing(scope, op.target);
       dom.scrollIntoView(target, { block: op.block, behavior: op.behavior });
     } else if (op.kind === "visit") {
-      navigateUrl(op.url, scope, op.history).catch((error) => reportError(scope, error, "HEMX_REQUEST_FAILED"));
+      // Navigation reports its own failures; the batch does not wait for it.
+      navigateUrl(op.url, scope, op.history);
     } else if (op.kind === "dispatch") {
       emit(scope, op.event, op.payload);
     }
@@ -1021,7 +1193,7 @@
   }
 
   function namedSlot(el, name) {
-    return attrEquals(el, "data-hemx-slot", name) || attrEquals(el, "data-slot", name);
+    return attrEquals(el, "data-hemx-slot", name);
   }
 
   function replaceSlot(scope, sourceScope, name, fallback) {
@@ -1055,7 +1227,7 @@
     ["click", "submit", "input", "change", "keydown", "dragstart", "dragover", "drop"].forEach((name) => {
       if (name === "submit") return; // Native submission admission is owned by forms.js.
       dom.on(root, name, (event) => {
-        if (!dom.isConnected(root) || dom.ownerDocument(root) !== document || event.defaultPrevented || rootOf(event.target) !== root) return;
+        if (!dom.isConnected(root) || dom.ownerDocument(root) !== document || !isBuilt(root) || event.defaultPrevented || rootOf(event.target) !== root) return;
         if (name === "dragstart") {
           const item = closestInRoot(event.target, root, (el) => dom.has(el, "data-hemx-key"));
           if (item) {
@@ -1070,12 +1242,10 @@
           return;
         }
         const nav = closestInRoot(event.target, root, (el) =>
-          (el instanceof HTMLAnchorElement && dom.has(el, "data-hemx-nav")) ||
-          (el instanceof HTMLAnchorElement && dom.has(el, "href") && closestInRoot(dom.parentElement(el), root, (node) => dom.has(node, "data-hemx-boost")))
-        );
+          el instanceof HTMLAnchorElement && dom.has(el, "href") && boosted(el));
         if (name === "click" && nav && sameOriginNav(event, nav)) {
           event.preventDefault();
-          navigate(nav, historyMode(nav, "push"));
+          navigate(nav, historyFor(nav));
           return;
         }
         if (name === "click") {
@@ -1090,7 +1260,7 @@
         }
         let el = closestInRoot(event.target, root, (node) =>
           dom.has(node, ACTION) ||
-          (node instanceof HTMLFormElement && (pageFormHistoryMode(event.submitter || node, node) || boostRoot(node)))
+          (node instanceof HTMLFormElement && boosted(node))
         );
         if (!el || !handlesEvent(el, name)) return;
         if (name === "drop") event.preventDefault();
@@ -1132,19 +1302,18 @@
   // Removed attributes and moved nodes are handled by the mutation observer;
   // scanning only current declarations keeps rebinding proportional to them.
   function bindPolling(root) {
-    select(root, "[data-hemx-every],[data-hemx-interval]").forEach((el) => {
-      const eventName = dom.has(el, "data-hemx-interval") ? "interval" : "every";
-      const setting = dom.attr(el, `data-hemx-${eventName}`);
+    select(root, "[data-hemx-every]").forEach((el) => {
+      const setting = dom.attr(el, "data-hemx-every");
       const previous = everyTimers.get(el);
-      if (previous && (previous.owner !== root || previous.setting !== setting || previous.eventName !== eventName)) stopPolling(el);
+      if (previous && (previous.owner !== root || previous.setting !== setting)) stopPolling(el);
       if (setting === null || everyTimers.has(el)) return;
       const ms = duration(setting);
       if (!ms) return;
       const id = setInterval(() => {
-        if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== root || dom.attr(el, `data-hemx-${eventName}`) !== setting) stopPolling(el);
-        else schedule(el, eventName);
+        if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== root || dom.attr(el, "data-hemx-every") !== setting) stopPolling(el);
+        else schedule(el, "every");
       }, ms);
-      everyTimers.set(el, { id, owner: root, setting, eventName });
+      everyTimers.set(el, { id, owner: root, setting });
     });
   }
 
@@ -1217,6 +1386,11 @@
         href = new URL(url, document.baseURI);
         if (href.origin !== location.origin || !/^https?:$/.test(href.protocol) || href.username || href.password) throw new Error("invalid stream URL");
         if (previous && previous.url === href.href) return;
+        if (endedStreams.get(root)?.has(href.href)) {
+          sseSources.delete(root);
+          previous?.close();
+          return;
+        }
       }
     } catch (_) {
       sseSources.delete(root);
@@ -1232,9 +1406,16 @@
     source.addEventListener("hemx", (event) => { if (current()) applySseMessage(root, event); });
     source.addEventListener("message", (event) => { if (current()) applySseMessage(root, event); });
     source.addEventListener("error", () => { if (current()) emit(root, "hemx:sse-error", "SSE connection failed"); });
-    // A finished stream says so; keep the closed source so the same URL is not
-    // reopened. A different data-hemx-sse URL starts a new stream.
-    source.addEventListener("hemx-end", () => { if (current()) source.close(); });
+    // A finished stream says so. Its URL is never reopened for this root, also
+    // after the attribute or root is removed and restored, or the URL changes
+    // and comes back. A different data-hemx-sse URL starts a new stream.
+    source.addEventListener("hemx-end", () => {
+      if (!current()) return;
+      source.close();
+      sseSources.delete(root);
+      if (!endedStreams.has(root)) endedStreams.set(root, new Set());
+      endedStreams.get(root).add(href.href);
+    });
     sseSources.set(root, source);
   }
 
@@ -1247,14 +1428,19 @@
     if (!inbox) {
       inbox = [];
       sseInbox.set(root, inbox);
+      let frame = null, timer = null;
       const flush = () => {
+        if (sseInbox.get(root) !== inbox) return;
         sseInbox.delete(root);
+        if (frame !== null) cancelAnimationFrame(frame);
+        clearTimeout(timer);
         if (!activeRoot(root)) return;
         for (const batch of inbox) applyDecoded(batch, root);
       };
-      // Hidden documents get no animation frames; drain their queue on a timer.
-      if (document.hidden || typeof requestAnimationFrame !== "function") setTimeout(flush, 100);
-      else requestAnimationFrame(flush);
+      // Hidden documents get no animation frames, and a page may become hidden
+      // after the frame was requested: the timer drains whichever comes first.
+      if (typeof requestAnimationFrame === "function") frame = requestAnimationFrame(flush);
+      timer = setTimeout(flush, 100);
     }
     try {
       inbox.push(decodeBatch(base64UrlBytes(event.data).buffer));
@@ -1390,7 +1576,11 @@
       if (kind === 1) return rowsDeclaration();
       if (kind === 2) return { kind: "focus", target: ref(), preventScroll: enumValue([false, true], "hemx boolean") };
       if (kind === 3) return { kind: "scroll", target: ref(), block: enumValue(["start", "center", "end", "nearest"], "hemx scroll block"), behavior: enumValue(["auto", "instant", "smooth"], "hemx scroll behavior") };
-      if (kind === 4) return { kind: "visit", url: str(), history: enumValue(["push", "replace"], "hemx history mode") };
+      if (kind === 4) {
+        const url = str();
+        if (!isVisitUrl(url)) throw new Error("hemx Visit URL is neither a path on this origin nor an HTTP(S) URL");
+        return { kind: "visit", url, history: enumValue(["push", "replace"], "hemx history mode") };
+      }
       if (kind === 5) return { kind: "dispatch", event: str(), payload: bytesField() };
       if (kind === 6) return rowsDelta();
       throw new Error(`unknown hemx effect ${kind}`);
@@ -1402,6 +1592,23 @@
       return values;
     };
     return { u8, u32, u64, vec, effect, done: () => offset === bytes.length };
+  }
+
+  // Exactly hemx_core::is_visit_url: a path on this origin, or an
+  // http(s) URL whose authority is an ASCII host name or bracketed IPv6
+  // address with an optional port up to 65535. The excluded characters are
+  // Rust's control and White_Space characters plus U+FEFF, listed explicitly
+  // because JavaScript's \s is a different set.
+  function isVisitUrl(url) {
+    if (/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\\]/.test(url)) return false;
+    if (url.startsWith("/")) return !url.startsWith("//");
+    const match = /^https?:\/\/([^/?#]*)/i.exec(url);
+    if (!match) return false;
+    const parts = /^(?:\[([0-9a-f:.]*)\]|([A-Za-z0-9.-]*))(?::([0-9]{1,5}))?$/i.exec(match[1]);
+    if (!parts) return false;
+    const host = parts[1] ?? parts[2];
+    if (parts[1] !== undefined && !host.includes(":")) return false;
+    return host !== "" && (parts[3] === undefined || Number(parts[3]) <= 65535);
   }
 
   function decodeBatch(buffer) {
@@ -1420,8 +1627,10 @@
 
   function sameOriginNav(event, anchor) {
     // Test the attribute: an empty `download` value still requests a download.
+    // Without an own target the document's first <base target> applies.
+    const target = dom.attr(anchor, "target") ?? document.querySelector("base[target]")?.getAttribute("target") ?? "";
     return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
-      anchor.origin === location.origin && !dom.has(anchor, "download") && (!anchor.target || anchor.target === "_self");
+      anchor.origin === location.origin && !dom.has(anchor, "download") && (target === "" || target === "_self");
   }
 
   function descendantRoots(node) {
@@ -1459,7 +1668,7 @@
   }
 
   function rebindRevealed(resetDispatched) {
-    roots().forEach((root) => {
+    roots().filter(isBuilt).forEach((root) => {
       const observers = revealObservers.get(root);
       if (observers) observers.forEach((observer) => observer.disconnect());
       revealObservers.delete(root);
@@ -1476,7 +1685,7 @@
   }
 
   function bindEnhancedRoot(root) {
-    if (!activeRoot(root)) return;
+    if (!activeRoot(root) || !built(root)) return;
     bindAdapter(root, "events", () => bindRoot(root));
     bindAdapter(root, "sse", () => bindSse(root));
     bindAdapter(root, "polling", () => bindPolling(root));
@@ -1508,7 +1717,10 @@
       for (const record of records) {
         if (record.type === "attributes") {
           const node = record.target;
-          if (record.attributeName === "data-hemx-every" || record.attributeName === "data-hemx-interval") stopPolling(node);
+          // A root that loses its build stops: streams, timers and observers end,
+          // and its listeners ignore events until a build returns.
+          if (record.attributeName === BUILD && dom.has(node, ROOT) && !isBuilt(node)) cleanupRemovedRoot(node);
+          if (record.attributeName === "data-hemx-every") stopPolling(node);
           if (record.attributeName === "data-hemx-revealed" || record.attributeName === "data-hemx-revealed-ahead") stopRevealed(node);
           if (record.attributeName === "data-hemx-revealed" && !dom.has(node, "data-hemx-revealed")) revealed.delete(node);
           if (record.attributeName === "data-hemx-debounce" || record.attributeName === "data-hemx-throttle") cancelScheduled(node);
@@ -1521,7 +1733,7 @@
       owners.forEach(bindEnhancedRoot);
     }).observe(document.documentElement, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: [ROOT, ISLAND, "data-hemx-sse", "data-hemx-every", "data-hemx-interval",
+      attributeFilter: [ROOT, BUILD, ISLAND, "data-hemx-sse", "data-hemx-every",
         "data-hemx-revealed", "data-hemx-revealed-ahead", "data-hemx-debounce", "data-hemx-throttle"],
     });
   }
@@ -1531,17 +1743,33 @@
 
   // The server is the truth for every history entry: refetch it, never restore
   // page HTML from history state (which would show stale server state).
-  addEventListener("popstate", () => {
-    const root = roots()[0];
-    if (root) navigateUrl(location.href, root, "none").catch((error) => reportError(root, error, "HEMX_REQUEST_FAILED"));
+  // A marked entry names its root. An unmarked one (an application's state, a
+  // fragment link, or a mark the browser lost) stays native while it shows the
+  // page Hemx last put on screen; for any other page the root that navigated
+  // last refetches it, so the document never shows another URL's content.
+  addEventListener("popstate", (event) => {
+    const marked = event.state && event.state.hemx === true;
+    if (!marked && (shown.root === null || pageOf(location) === shown.page)) return;
+    const root = marked ? rootFromLocator(event.state.root) : shown.root;
+    if (root && activeRoot(root) && isBuilt(root)) navigateUrl(location.href, root, "none");
+    else location.reload();
   });
+
+  // Applications apply content only to a connected root, whose build every
+  // batch is checked against; there is no document-wide fallback.
+  function ownedRoot(root) {
+    if (!dom.element(root) || !dom.has(root, ROOT) || !activeRoot(root) || dom.attr(root, BUILD) === null) {
+      throw new TypeError("hemx requires a connected data-hemx-root element with its data-hemx-build");
+    }
+    return root;
+  }
 
   window.hemx = Object.freeze({
     runtimeAbiVersion,
     roots,
     rootOf,
-    applyHtml,
-    applyBatch,
+    applyHtml: (html, root, title) => applyHtml(html, ownedRoot(root), title),
+    applyBatch: (buffer, root) => applyBatch(buffer, ownedRoot(root)),
     decodeBatch,
   });
 

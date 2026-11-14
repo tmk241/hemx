@@ -3,6 +3,7 @@ use crate::artifact::rust_ident;
 
 #[derive(Debug, Clone)]
 pub(super) struct RustStructFact {
+    pub(super) source: PathBuf,
     pub(super) fields: Vec<TemplateFieldFact>,
     pub(super) derives_hemplate: bool,
 }
@@ -40,8 +41,11 @@ fn collect_rust_struct_facts(
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
-    for entry in entries {
-        let path = entry?.path();
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    for path in paths {
         if path.is_dir() {
             collect_rust_struct_facts(&path, facts)?;
         } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
@@ -60,21 +64,25 @@ pub(super) fn collect_rust_struct_facts_from_file(
         Ok(file) => file,
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
     };
-    collect_rust_struct_facts_from_items(&file.items, facts);
-    Ok(())
+    collect_rust_struct_facts_from_items(path, &file.items, facts)
 }
 
 fn collect_rust_struct_facts_from_items(
+    path: &Path,
     items: &[syn::Item],
     facts: &mut HashMap<String, RustStructFact>,
-) {
+) -> io::Result<()> {
     for item in items {
         match item {
             syn::Item::Struct(item) => {
                 if let syn::Fields::Named(fields) = &item.fields {
+                    if let Some(existing) = facts.get(&item.ident.to_string()) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("ambiguous Rust struct `{}` in {} and {}; bare template context names must be unique", item.ident, existing.source.display(), path.display())));
+                    }
                     facts.insert(
                         item.ident.to_string(),
                         RustStructFact {
+                            source: path.to_owned(),
                             fields: fields
                                 .named
                                 .iter()
@@ -90,12 +98,13 @@ fn collect_rust_struct_facts_from_items(
             }
             syn::Item::Mod(item) => {
                 if let Some((_, items)) = &item.content {
-                    collect_rust_struct_facts_from_items(items, facts);
+                    collect_rust_struct_facts_from_items(path, items, facts)?;
                 }
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn derives_hemplate(attrs: &[syn::Attribute]) -> bool {

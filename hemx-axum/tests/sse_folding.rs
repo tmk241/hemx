@@ -142,19 +142,44 @@ async fn shared_batches_from_a_broadcast_fold_like_owned_ones() {
 }
 
 #[tokio::test]
-async fn runs_over_wire_limits_keep_their_original_frames() {
-    for waiting in [
-        vec![
-            batch(vec![patch(1, "a"); hemx_core::MAX_EFFECTS / 2]),
-            batch(vec![patch(1, "b"); hemx_core::MAX_EFFECTS / 2]),
-            batch(vec![patch(1, "c")]),
-        ],
-        vec![
-            batch(vec![patch(1, &"a".repeat(200_000)); 3]),
-            batch(vec![patch(1, &"b".repeat(200_000)); 3]),
-        ],
-    ] {
-        let sent = frames(waiting.iter().cloned().map(Ok).collect()).await;
-        assert_eq!(sent, waiting);
+async fn a_batch_that_would_exceed_the_wire_budget_starts_the_next_frame() {
+    let half = hemx_core::MAX_EFFECTS / 2;
+    let sent = frames(vec![
+        Ok(batch(vec![patch(1, "a"); half])),
+        Ok(batch(vec![patch(1, "b"); half])),
+        Ok(batch(vec![patch(1, "c")])),
+    ])
+    .await;
+    let mut full = vec![patch(1, "a"); half];
+    full.extend(vec![patch(1, "b"); half]);
+    assert_eq!(sent, vec![batch(full), batch(vec![patch(1, "c")])]);
+
+    let large = vec![
+        batch(vec![patch(1, &"a".repeat(200_000)); 3]),
+        batch(vec![patch(1, &"b".repeat(200_000)); 3]),
+    ];
+    let sent = frames(large.iter().cloned().map(Ok).collect()).await;
+    assert_eq!(sent, large);
+}
+
+#[tokio::test]
+async fn a_slow_client_holds_at_most_one_run_of_an_endless_source() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    // Side effects never fold, so every batch is its own frame.
+    let produced = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&produced);
+    let endless = stream::iter(std::iter::repeat_with(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Ok::<_, Infallible>(batch(vec![Effect::Focus {
+            target: ResourceRef::unscoped(ResourceId::new(ResourceKind::Slot, 1)),
+            prevent_scroll: false,
+        }]))
+    }));
+    let mut body = sse(endless).into_response().into_body().into_data_stream();
+    for sent in 1..=10 {
+        body.next().await.unwrap().unwrap();
+        // Each frame read at most one batch ahead of what was sent.
+        assert!(produced.load(Ordering::SeqCst) <= sent + 1);
     }
 }

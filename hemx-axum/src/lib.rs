@@ -5,9 +5,12 @@ use axum::http::{header, request::Parts, HeaderMap, HeaderValue, Request, Respon
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use futures_util::{Stream, StreamExt};
-use hemx_core::{BuildFingerprint, EffectBatch, FromForm, Handle, Html, IntoEffect, WireError};
+use hemx_core::{
+    BuildFingerprint, Coalesced, EffectBatch, FoldRun, FromForm, Handle, Html, IntoEffect,
+    WireError,
+};
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -93,14 +96,13 @@ pub struct PageRequest {
     pub mode: PageMode,
 }
 
-/// A rendered page or partial, stamped with the build that rendered it.
+/// A rendered page or partial of the build that rendered it.
 ///
-/// It accepts only generated [`Html`], whose build fingerprint it stamps on
-/// every Hemx root and sends in the response header; there is no unchecked
-/// string constructor and no separate fingerprint step to forget.
+/// It accepts only generated [`Html`], whose roots already carry its build
+/// fingerprint, and sends that fingerprint in the response header; there is no
+/// unchecked string constructor and no separate fingerprint step to forget.
 ///
 /// ```compile_fail
-///
 /// let _ = hemx_axum::PageResponse::full(String::from("<main data-hemx-root></main>"));
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -201,9 +203,6 @@ pub struct HandlerRegistry {
     async_handlers: BTreeMap<u32, AsyncHandler>,
 }
 
-pub type Registry = HandlerRegistry;
-pub type InteractionHandlers = HandlerRegistry;
-
 pub struct StateHandlerRegistry<S> {
     registry: HandlerRegistry,
     state: S,
@@ -235,6 +234,10 @@ pub trait IntoHandlerFailure {
     fn into_handler_failure(self, context: HandlerErrorContext) -> HandlerFailure;
 }
 
+/// A handler failure stays a failure through dispatch, also when it carries
+/// effects: only the response to an enhanced request renders those effects
+/// (see [`DispatchRejection`]'s `IntoResponse`), while a native submission
+/// must not mistake it for success.
 fn map_handler_failure<E>(
     error: E,
     handle_id: u32,
@@ -243,13 +246,12 @@ fn map_handler_failure<E>(
 where
     E: IntoHandlerFailure,
 {
-    match error.into_handler_failure(HandlerErrorContext {
-        handle_id,
-        fingerprint,
-    }) {
-        HandlerFailure::Effects(batch) => Ok(batch),
-        failure => Err(DispatchRejection::HandlerError(failure)),
-    }
+    Err(DispatchRejection::HandlerError(error.into_handler_failure(
+        HandlerErrorContext {
+            handle_id,
+            fingerprint,
+        },
+    )))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -304,10 +306,6 @@ impl<S> FromHandlerState<S> for State<S> {
     }
 }
 
-pub const fn handlers(fingerprint: BuildFingerprint) -> HandlerRegistry {
-    HandlerRegistry::new(fingerprint)
-}
-
 pub const fn interactions(fingerprint: BuildFingerprint) -> HandlerRegistry {
     HandlerRegistry::new(fingerprint)
 }
@@ -354,7 +352,7 @@ impl HandlerRegistry {
         }
     }
 
-    pub fn register<E>(
+    fn register<E>(
         mut self,
         handle_id: u32,
         handler: impl Fn(InteractionForm) -> E + Send + Sync + 'static,
@@ -370,7 +368,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_typed<T, E>(
+    fn register_typed<T, E>(
         mut self,
         handle_id: u32,
         handler: impl Fn(T) -> E + Send + Sync + 'static,
@@ -396,7 +394,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_state<S, C, E>(
+    fn register_state<S, C, E>(
         mut self,
         handle_id: u32,
         state: S,
@@ -417,7 +415,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_state_typed<S, C, T, E>(
+    fn register_state_typed<S, C, T, E>(
         mut self,
         handle_id: u32,
         state: S,
@@ -446,8 +444,7 @@ impl HandlerRegistry {
         self
     }
 
-    #[doc(hidden)]
-    pub fn register_state_result<S, C, E, O>(
+    fn register_state_result<S, C, E, O>(
         mut self,
         handle_id: u32,
         state: S,
@@ -473,8 +470,7 @@ impl HandlerRegistry {
         self
     }
 
-    #[doc(hidden)]
-    pub fn register_state_typed_result<S, C, T, E, O>(
+    fn register_state_typed_result<S, C, T, E, O>(
         mut self,
         handle_id: u32,
         state: S,
@@ -507,7 +503,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_async<E, F>(
+    fn register_async<E, F>(
         mut self,
         handle_id: u32,
         handler: impl Fn(InteractionForm) -> F + Send + Sync + 'static,
@@ -527,7 +523,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_typed_async<T, E, F>(
+    fn register_typed_async<T, E, F>(
         mut self,
         handle_id: u32,
         handler: impl Fn(T) -> F + Send + Sync + 'static,
@@ -560,7 +556,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_state_async<S, C, E, F>(
+    fn register_state_async<S, C, E, F>(
         mut self,
         handle_id: u32,
         state: S,
@@ -583,8 +579,7 @@ impl HandlerRegistry {
         self
     }
 
-    #[doc(hidden)]
-    pub fn register_state_async_result<S, C, E, O, F>(
+    fn register_state_async_result<S, C, E, O, F>(
         mut self,
         handle_id: u32,
         state: S,
@@ -614,7 +609,7 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_state_typed_async<S, C, T, E, F>(
+    fn register_state_typed_async<S, C, T, E, F>(
         mut self,
         handle_id: u32,
         state: S,
@@ -650,8 +645,7 @@ impl HandlerRegistry {
         self
     }
 
-    #[doc(hidden)]
-    pub fn register_state_typed_async_result<S, C, T, E, O, F>(
+    fn register_state_typed_async_result<S, C, T, E, O, F>(
         mut self,
         handle_id: u32,
         state: S,
@@ -693,17 +687,6 @@ impl HandlerRegistry {
         self
     }
 
-    pub fn register_handle<I, E>(
-        self,
-        handle: Handle<I>,
-        handler: impl Fn(InteractionForm) -> E + Send + Sync + 'static,
-    ) -> Self
-    where
-        E: IntoEffect,
-    {
-        self.register(handle.id().id, handler)
-    }
-
     pub fn with_state<S>(self, state: S) -> StateHandlerRegistry<S>
     where
         S: Clone + Send + Sync + 'static,
@@ -722,7 +705,7 @@ impl HandlerRegistry {
     where
         E: IntoEffect,
     {
-        self.register_handle(handle, handler)
+        self.register(handle.id().id, handler)
     }
 
     pub fn on_form<I, T, E>(
@@ -1093,7 +1076,7 @@ impl PageMode {
             .get(HEMX_PARTIAL_HEADER)
             .and_then(|value| value.to_str().ok())
         {
-            Some("1" | "true") => Self::Partial,
+            Some("1") => Self::Partial,
             _ => Self::Full,
         }
     }
@@ -1101,9 +1084,10 @@ impl PageMode {
 
 impl IntoResponse for PageResponse {
     fn into_response(self) -> axum::response::Response {
+        // Generated rendering already stamped every root with this build;
+        // the response only names it.
         let fingerprint = self.html.build();
-        let html = html_with_root_fingerprint(self.html.into_string(), fingerprint);
-        let mut response = Response::new(Body::from(html));
+        let mut response = Response::new(Body::from(self.html.into_string()));
         response.headers_mut().insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
@@ -1111,7 +1095,7 @@ impl IntoResponse for PageResponse {
         if self.mode == PageMode::Partial {
             response
                 .headers_mut()
-                .insert(HEMX_PARTIAL_HEADER, HeaderValue::from_static("true"));
+                .insert(HEMX_PARTIAL_HEADER, HeaderValue::from_static("1"));
         }
         response
             .headers_mut()
@@ -1123,128 +1107,6 @@ impl IntoResponse for PageResponse {
             response.headers_mut().insert(HEMX_TITLE_HEADER, title);
         }
         response
-    }
-}
-
-/// Stamp every actual `data-hemx-root` start tag with the typed Html's build.
-/// Authored build attributes on roots are replaced, including duplicates.
-///
-/// Scan tags rather than substrings: text, comments, raw text, and attribute
-/// values must neither select a different element nor suppress a real root.
-fn html_with_root_fingerprint(mut html: String, fingerprint: BuildFingerprint) -> String {
-    let lower = html.to_ascii_lowercase(); // ASCII lowering preserves byte offsets.
-    let stamp = format!(" data-hemx-build=\"{}\"", fingerprint.0);
-    let mut edits = Vec::new();
-    let mut at = 0;
-    while let Some(offset) = lower[at..].find('<') {
-        let start = at + offset;
-        if lower[start..].starts_with("<!--") {
-            at = lower[start..]
-                .find("-->")
-                .map_or(lower.len(), |end| start + end + 3);
-            continue;
-        }
-        let Some(tag) = start_tag(&lower, start) else {
-            at = start + 1;
-            continue;
-        };
-        if tag.root {
-            for attribute in tag.build_attributes {
-                edits.push((attribute, ""));
-            }
-            edits.push((tag.attributes_end..tag.attributes_end, stamp.as_str()));
-        }
-        at = tag.end;
-        let name = &lower[start + 1..tag.name_end];
-        if matches!(
-            name,
-            "script"
-                | "style"
-                | "textarea"
-                | "title"
-                | "xmp"
-                | "iframe"
-                | "noembed"
-                | "noframes"
-                | "noscript"
-        ) {
-            // Raw text and RCDATA cannot contain tags; resume at their end tag.
-            let close = format!("</{name}");
-            at = lower[at..].find(&close).map_or(lower.len(), |end| at + end);
-        }
-    }
-    for (range, replacement) in edits.into_iter().rev() {
-        html.replace_range(range, replacement);
-    }
-    html
-}
-
-struct StartTag {
-    name_end: usize,
-    attributes_end: usize,
-    end: usize,
-    root: bool,
-    build_attributes: Vec<std::ops::Range<usize>>,
-}
-
-/// Parse one start tag in ASCII-lowercased HTML; `None` means "not a start tag".
-fn start_tag(html: &str, start: usize) -> Option<StartTag> {
-    let bytes = html.as_bytes();
-    if !bytes.get(start + 1)?.is_ascii_alphabetic() {
-        return None;
-    }
-    let delimiter = |byte: u8| byte.is_ascii_whitespace() || byte == b'/' || byte == b'>';
-    let mut at = start + 1;
-    while !delimiter(*bytes.get(at)?) {
-        at += 1;
-    }
-    let mut tag = StartTag {
-        name_end: at,
-        attributes_end: at,
-        end: at,
-        root: false,
-        build_attributes: Vec::new(),
-    };
-    loop {
-        while bytes.get(at)?.is_ascii_whitespace() || bytes[at] == b'/' {
-            at += 1;
-        }
-        if bytes[at] == b'>' {
-            tag.end = at + 1;
-            return Some(tag);
-        }
-        let name_start = at;
-        while !delimiter(*bytes.get(at)?) && bytes[at] != b'=' {
-            at += 1;
-        }
-        let name = &html[name_start..at];
-        tag.root |= name == "data-hemx-root";
-        let mut value_at = at;
-        while bytes.get(value_at)?.is_ascii_whitespace() {
-            value_at += 1;
-        }
-        if bytes[value_at] == b'=' {
-            value_at += 1;
-            while bytes.get(value_at)?.is_ascii_whitespace() {
-                value_at += 1;
-            }
-            at = match bytes[value_at] {
-                quote @ (b'"' | b'\'') => {
-                    value_at + 2 + html[value_at + 1..].find(quote as char)?
-                }
-                _ => {
-                    let mut end = value_at;
-                    while !bytes.get(end)?.is_ascii_whitespace() && bytes[end] != b'>' {
-                        end += 1;
-                    }
-                    end
-                }
-            };
-        }
-        if name == "data-hemx-build" {
-            tag.build_attributes.push(name_start..at);
-        }
-        tag.attributes_end = at;
     }
 }
 
@@ -1340,14 +1202,6 @@ pub fn runtime_js_source() -> &'static str {
     hemx_js::RUNTIME_JS
 }
 
-pub fn runtime_js_script_src() -> &'static str {
-    runtime_js_path()
-}
-
-pub fn runtime_js_route_path() -> &'static str {
-    runtime_js_path()
-}
-
 /// Stream canonical batches. Upstream and encoding failures fail the body stream;
 /// they are not converted into application-specific error events.
 ///
@@ -1402,28 +1256,23 @@ where
     Sse::new(until_error).keep_alive(KeepAlive::default())
 }
 
-/// A batch as received, or the fold of a run of them together with the run's
-/// last item, which identifies the state the fold reaches.
-enum Frame<B> {
-    Received(B),
-    Folded(EffectBatch, B),
-}
+/// What the SSE helpers send: one batch as received, or a run of them folded
+/// into one batch together with the run's last item.
+type Frame<B> = Coalesced<B>;
 
-impl<B: Borrow<EffectBatch>> Borrow<EffectBatch> for Frame<B> {
-    fn borrow(&self) -> &EffectBatch {
-        match self {
-            Frame::Received(batch) => batch.borrow(),
-            Frame::Folded(batch, _) => batch,
-        }
-    }
-}
-
-/// Batches waiting for the client are coalesced within the wire budget
-///. Every intermediate operation remains in order; only envelopes
+/// Batches waiting for the client are coalesced within the wire budget.
+/// Every intermediate operation remains in order; only envelopes
 /// are combined. Side effects and differing builds remain separate frames.
+///
+/// Each poll means the client can take one frame. The adapter reads only what
+/// the source has ready, into at most one open run, and stops reading as soon
+/// as that run is complete: a batch that cannot join it is carried to the next
+/// poll. Memory therefore stays bounded by one run however fast the source is
+/// and however slowly the client reads.
 struct Folding<S, B> {
     inner: Pin<Box<S>>,
-    pending: VecDeque<Frame<B>>,
+    /// A batch that could not join the previous run; it opens the next one.
+    carried: Option<B>,
     error: Option<axum::BoxError>,
     done: bool,
 }
@@ -1432,50 +1281,15 @@ impl<S, B> Folding<S, B> {
     fn new(inner: S) -> Self {
         Self {
             inner: Box::pin(inner),
-            pending: VecDeque::new(),
+            carried: None,
             error: None,
             done: false,
         }
     }
 }
 
-/// Replace every run of foldable frames by its fold; a run whose fold would
-/// exceed the wire budget stays as it is.
-fn fold_frames<B: Borrow<EffectBatch>>(frames: Vec<Frame<B>>) -> VecDeque<Frame<B>> {
-    fn flush<B: Borrow<EffectBatch>>(run: &mut Vec<Frame<B>>, out: &mut VecDeque<Frame<B>>) {
-        let folded = if run.len() > 1 {
-            hemx_core::fold_run(run)
-        } else {
-            None
-        };
-        match folded {
-            Some(folded) => {
-                let (Some(Frame::Received(last)) | Some(Frame::Folded(_, last))) = run.pop() else {
-                    unreachable!("a folded run has items")
-                };
-                out.push_back(Frame::Folded(folded, last));
-                run.clear();
-            }
-            None => out.extend(run.drain(..)),
-        }
-    }
-    let mut out = VecDeque::with_capacity(frames.len());
-    let mut run: Vec<Frame<B>> = Vec::new();
-    for frame in frames {
-        let joins = run
-            .last()
-            .is_some_and(|last| hemx_core::folds_into(last.borrow(), frame.borrow()));
-        if !joins {
-            flush(&mut run, &mut out);
-        }
-        run.push(frame);
-    }
-    flush(&mut run, &mut out);
-    out
-}
-
-// The inner stream is boxed and pending frames are never pinned, so moving the
-// adapter is fine whatever B is.
+// The inner stream is boxed and carried batches are never pinned, so moving
+// the adapter is fine whatever B is.
 impl<S, B> Unpin for Folding<S, B> {}
 
 impl<S, B, E> Stream for Folding<S, B>
@@ -1492,23 +1306,29 @@ where
     ) -> std::task::Poll<Option<Self::Item>> {
         use std::task::Poll;
         let this = self.get_mut();
-        // Take only what is already waiting; never wait for more. The bound keeps
-        // an always-ready producer from starving the response.
-        let mut ready = Vec::new();
-        while !this.done && this.error.is_none() && ready.len() < hemx_core::MAX_EFFECTS {
+        let mut run = this.carried.take().map(FoldRun::new);
+        // Take only what is already waiting; never wait for more. A run of empty
+        // batches never fills its budget, so reads per poll are bounded too.
+        let mut reads = 0;
+        while !this.done && this.error.is_none() && reads < hemx_core::MAX_EFFECTS {
+            reads += 1;
             match this.inner.as_mut().poll_next(cx) {
-                Poll::Ready(Some(Ok(batch))) => ready.push(Frame::Received(batch)),
+                Poll::Ready(Some(Ok(batch))) => match run.as_mut() {
+                    None => run = Some(FoldRun::new(batch)),
+                    Some(open) => {
+                        if let Err(next) = open.push(batch) {
+                            this.carried = Some(next);
+                            break;
+                        }
+                    }
+                },
                 Poll::Ready(Some(Err(error))) => this.error = Some(error.into()),
                 Poll::Ready(None) => this.done = true,
                 Poll::Pending => break,
             }
         }
-        if !ready.is_empty() {
-            let waiting: Vec<Frame<B>> = this.pending.drain(..).chain(ready).collect();
-            this.pending = fold_frames(waiting);
-        }
-        if let Some(frame) = this.pending.pop_front() {
-            return Poll::Ready(Some(Ok(frame)));
+        if let Some(run) = run {
+            return Poll::Ready(Some(Ok(run.finish())));
         }
         if let Some(error) = this.error.take() {
             this.done = true;
@@ -1565,8 +1385,7 @@ mod tests {
     use super::{
         base64_url_no_pad, encode_sse_batch,
         forms::{parse_urlencoded_pairs, percent_decode},
-        html_with_root_fingerprint, sse, BuildFingerprint, InteractionForm,
-        InteractionFormRejection, HEMX_SSE_EVENT,
+        sse, BuildFingerprint, InteractionForm, InteractionFormRejection, HEMX_SSE_EVENT,
     };
     use axum::{
         body::{to_bytes, Body},
@@ -1576,12 +1395,7 @@ mod tests {
     };
     use futures_util::stream;
     use hemx_core::{EffectBatch, EFFECT_BATCH_ABI_VERSION};
-    use scraper::{Html, Selector};
     use std::convert::Infallible;
-
-    fn selector(value: &str) -> Selector {
-        Selector::parse(value).expect("test selector parses")
-    }
 
     #[tokio::test]
     async fn body_read_failure_is_recorded_as_a_terminal_500() {
@@ -1604,79 +1418,6 @@ mod tests {
         assert_eq!(recorded.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(recorded.body, "the action failed");
         assert_eq!(ledger.claim(&token, 7).await, Claim::Done(recorded));
-    }
-
-    #[test]
-    fn root_fingerprint_is_added_to_initial_root() {
-        let html = html_with_root_fingerprint(
-            "<html><body><main data-hemx-root>Docs</main></body></html>".into(),
-            BuildFingerprint(99),
-        );
-
-        let document = Html::parse_document(&html);
-        let root = document
-            .select(&selector("main[data-hemx-root]"))
-            .next()
-            .expect("root element is rendered");
-        assert_eq!(root.value().attr("data-hemx-build"), Some("99"));
-        assert_eq!(root.text().collect::<String>(), "Docs");
-    }
-
-    #[test]
-    fn existing_root_fingerprint_is_replaced_with_the_html_build() {
-        let html = html_with_root_fingerprint(
-            "<main data-hemx-root data-hemx-build=\"1\">Docs</main>".into(),
-            BuildFingerprint(99),
-        );
-
-        let document = Html::parse_fragment(&html);
-        let root = document
-            .select(&selector("main[data-hemx-root]"))
-            .next()
-            .expect("root element is rendered");
-        assert_eq!(root.value().attr("data-hemx-build"), Some("99"));
-        assert_eq!(root.text().collect::<String>(), "Docs");
-        assert_eq!(html.matches("data-hemx-build=").count(), 1);
-    }
-
-    #[test]
-    fn every_actual_root_tag_is_stamped_and_text_cannot_redirect_it() {
-        let html = html_with_root_fingerprint(
-            concat!(
-                "<!doctype html><title>data-hemx-root data-hemx-build=</title>",
-                "<!-- <aside data-hemx-root> --><script>'<p data-hemx-root>'</script>",
-                "<p title=\"a > data-hemx-root\">data-hemx-root</p>",
-                "<main id=outer DATA-HEMX-ROOT><section id=nested data-hemx-root='n'/>",
-                "<div id=kept data-hemx-root data-hemx-build=\"1\"></div></main>",
-            )
-            .into(),
-            BuildFingerprint(99),
-        );
-        let document = Html::parse_document(&html);
-        let stamped: Vec<_> = document
-            .select(&selector("[data-hemx-build]"))
-            .map(|element| {
-                (
-                    element.value().attr("id").unwrap_or(element.value().name()),
-                    element.value().attr("data-hemx-build").unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(stamped, [("outer", "99"), ("nested", "99"), ("kept", "99")]);
-        let paragraph = document.select(&selector("p")).next().unwrap();
-        assert_eq!(paragraph.value().attr("title"), Some("a > data-hemx-root"));
-        assert!(html.contains("<title>data-hemx-root data-hemx-build=</title>"));
-        assert!(html.contains("<!-- <aside data-hemx-root> -->"));
-        assert!(html.contains("<script>'<p data-hemx-root>'</script>"));
-    }
-
-    #[test]
-    fn fingerprint_injection_leaves_html_without_a_hemx_root_unchanged() {
-        let html = "<main>Docs</main>".to_owned();
-        assert_eq!(
-            html_with_root_fingerprint(html.clone(), BuildFingerprint(99)),
-            html
-        );
     }
 
     #[test]

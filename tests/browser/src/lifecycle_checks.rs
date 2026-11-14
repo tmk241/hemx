@@ -177,7 +177,6 @@ pub fn assert_lifecycle_report(report: &Value, checked: &mut BTreeSet<String>) {
             ("initial", vec![40, 55]),
             ("rescanned", vec![40, 55]),
             ("changed", vec![55, 65]),
-            ("precedence", vec![55, 75]),
             ("removed", vec![]),
             ("reattached", vec![55]),
             ("final", vec![]),

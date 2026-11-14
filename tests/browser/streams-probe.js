@@ -197,10 +197,24 @@ async function observeStreamCases({ observe, root, waitFor, pause }) {
     await waitFor(() => d.querySelector("#status").textContent === "finished", "finished batch");
     const [entry] = w.streamProbe.entries;
     await waitFor(() => entry.instance.readyState === 2, "source closed after the end event");
-    await mutate(w, d, () => d.querySelector("#owner").setAttribute("data-hemx-sse", "/streams/finished"));
+    const owner = d.querySelector("#owner");
+    await mutate(w, d, () => owner.setAttribute("data-hemx-sse", "/streams/finished"));
+    await pause(100);
+    const sameUrl = { entries: w.streamProbe.entries.length, opens: await (await nativeFetch("/streams/finished/opens")).json() };
+    // Removing and restoring the attribute, or the whole root, does not
+    // reopen it either; a different URL is a new stream, and coming back to
+    // the finished one still does not reopen it.
+    await mutate(w, d, () => owner.removeAttribute("data-hemx-sse"));
+    await mutate(w, d, () => owner.setAttribute("data-hemx-sse", "/streams/finished"));
+    const parent = owner.parentNode;
+    await mutate(w, d, () => owner.remove());
+    await mutate(w, d, () => parent.append(owner));
+    await mutate(w, d, () => owner.setAttribute("data-hemx-sse", "/streams/finished?other"));
+    await waitFor(() => w.streamProbe.entries.length === 2 && w.streamProbe.entries[1].instance.readyState === 2, "other stream finished");
+    await mutate(w, d, () => owner.setAttribute("data-hemx-sse", "/streams/finished"));
     await pause(100);
     const opens = await (await nativeFetch("/streams/finished/opens")).json();
-    return { entries: w.streamProbe.entries.length, closes: entry.closes, readyState: entry.instance.readyState, opens, diagnostics: w.streamProbe.diagnostics };
+    return { sameUrl, entries: w.streamProbe.entries.length, closes: entry.closes, readyState: entry.instance.readyState, opens, diagnostics: w.streamProbe.diagnostics };
   }, "0", (w, d) => track(w, d, "sse"));
 
   // A replacement then a morph, applied in order, end in the new element.

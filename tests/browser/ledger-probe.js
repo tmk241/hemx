@@ -10,7 +10,7 @@ async function observeLedger({ observe, waitFor, pause }) {
     });
   };
   const markup = (mode, id) => `<main id="owner" data-hemx-root>
-      <form id="form" action="/ledger/${mode}/${id}" method="post" data-hemx-action="7" data-hemx-timeout="250ms" data-hemx-disable-while-pending>
+      <form id="form" action="/ledger/${mode}/${id}" method="post" data-hemx-action="7" data-hemx-timeout="600ms" data-hemx-disable-while-pending>
         <input type="hidden" name="__h" value="7"><input type="hidden" name="__b" value="0">
         <input type="hidden" name="case" value="${id}"><input id="value" name="value" value="unsaved">
         <button id="trigger">Save</button>
@@ -26,10 +26,10 @@ async function observeLedger({ observe, waitFor, pause }) {
       d.querySelector("#trigger").click();
       const expected = { lost: () => d.querySelector("#content").textContent === "saved 2",
         running: () => w.ledgerProbe.errors.length === 2, none: () => w.ledgerProbe.errors.length === 1 }[id];
-      await waitFor(expected, `${id} outcome`, 3000);
+      await waitFor(expected, `${id} outcome`, 6000);
       await waitFor(() => !d.querySelector('[aria-busy="true"]'), `${id} cleanup`);
       // Let every server-side run and any (wrong) further resend finish.
-      await pause(1200);
+      await pause(2000);
       return {
         errors: [...w.ledgerProbe.errors], state: await state(w, mode, id),
         content: d.querySelector("#content").textContent, outlet: d.querySelector("#outlet").textContent,

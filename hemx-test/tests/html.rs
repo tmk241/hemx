@@ -198,3 +198,12 @@ impl GeneratedTarget for TestTarget {
         ResourceId::new(self.0, self.1)
     }
 }
+
+#[test]
+fn element_text_joins_inline_nodes_as_the_browser_does() {
+    let inspected = hemx_test::inspect_html_fragment("<p>hel<strong>lo</strong>  world</p>");
+    assert_eq!(
+        inspected.select("p").unwrap().elements()[0].text(),
+        "hello world"
+    );
+}

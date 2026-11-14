@@ -10,25 +10,38 @@
 Keep application state, routing, authentication, persistence and styling outside
 core. Use generated resource types rather than copied IDs or selectors. Effects
 must stay within their owning root and reject incompatible builds. Custom
-browser widgets belong in explicit islands.
+browser widgets belong in explicit islands. There is no compatibility across
+releases: remove what a change replaces instead of keeping aliases.
 
 ## Checks
 
 Add a focused regression test for changed behavior. Templates must stay in the
 canonical layout (`hemplate-fmt --check templates`); the build enforces it.
-Browser behavior is checked by `cargo run -p hemx-browser-test` in current
-Firefox, Chromium and WebKit with fresh profiles. Before finishing, run:
+Before finishing, run:
 
 ```console
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets --all-features
+RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features
 cargo deny check licenses sources
 cargo check -p hemx-server-wasm-test --target wasm32-unknown-unknown
+sh tests/browser/run.sh firefox
+sh tests/browser/run.sh chromium
+sh tests/browser/run.sh webkit
 ```
 
-Verify changed publishable packages with `cargo package`, including its archive
-build. Update the relevant README and Rustdoc when APIs or compatibility change.
+`cargo test` only compiles the browser suite; `tests/browser/run.sh` runs it in a
+fresh profile (`webkit` uses Playwright's image through podman or docker). The
+server-side Wasm build must not pull in `tree-sitter` or `hemplate-parser`
+(`cargo tree -p hemx-server-wasm-test --target wasm32-unknown-unknown`).
+
+## Versions
+
+Every package shares the `[workspace.package]` version and pins its siblings
+exactly (`=x.y.z`); a release bumps that one version and publishes all
+packages. Verify them with `cargo package`, including its archive build.
+Update READMEs and Rustdoc when APIs or behavior change.
 
 Keep credentials, machine-local files, temporary plans and build/test output out
 of Git. Preserve license and attribution files in both sources and packages.

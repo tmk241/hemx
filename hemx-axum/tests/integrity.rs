@@ -251,3 +251,83 @@ async fn cross_site_multipart_is_rejected_without_polling_its_body() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+/// A browser without Fetch Metadata still names its page's origin on a POST.
+#[tokio::test]
+async fn without_fetch_metadata_the_origin_must_name_the_requested_host() {
+    let request = |origin: Option<&str>, host: &str| {
+        let mut request = Request::post("/mutate")
+            .header(header::CONTENT_TYPE, FORM)
+            .header(header::HOST, host);
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        request.body(Body::from("__h=7&__b=77")).unwrap()
+    };
+    for (origin, host, status, runs) in [
+        (
+            Some("https://app.example"),
+            "app.example",
+            StatusCode::OK,
+            1,
+        ),
+        (
+            Some("http://app.example:8080"),
+            "APP.example:8080",
+            StatusCode::OK,
+            1,
+        ),
+        // No Origin either: not a browser page.
+        (None, "app.example", StatusCode::OK, 1),
+        (
+            Some("https://evil.example"),
+            "app.example",
+            StatusCode::FORBIDDEN,
+            0,
+        ),
+        (
+            Some("https://app.example:8443"),
+            "app.example",
+            StatusCode::FORBIDDEN,
+            0,
+        ),
+        (
+            Some("https://app.example.evil.example"),
+            "app.example",
+            StatusCode::FORBIDDEN,
+            0,
+        ),
+        (Some("null"), "app.example", StatusCode::FORBIDDEN, 0),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let response = app(&calls).oneshot(request(origin, host)).await.unwrap();
+        assert_eq!(response.status(), status, "{origin:?} -> {host}");
+        assert_eq!(calls.load(Ordering::SeqCst), runs, "{origin:?} -> {host}");
+    }
+    // Fetch Metadata, where present, decides alone.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let trusted = Request::post("/mutate")
+        .header(header::CONTENT_TYPE, FORM)
+        .header(header::HOST, "internal:3000")
+        .header(header::ORIGIN, "https://app.example")
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::from("__h=7&__b=77"))
+        .unwrap();
+    let response = app(&calls).oneshot(trusted).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn several_origins_are_never_one_authority() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let request = Request::post("/mutate")
+        .header(header::CONTENT_TYPE, FORM)
+        .header(header::HOST, "app.example")
+        .header(header::ORIGIN, "https://app.example")
+        .header(header::ORIGIN, "https://evil.example")
+        .body(Body::from("__h=7&__b=77"))
+        .unwrap();
+    let response = app(&calls).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

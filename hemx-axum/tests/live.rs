@@ -218,4 +218,14 @@ async fn resume_prefers_last_event_id_over_the_page_cursor() {
     let (mut parts, ()) = request.into_parts();
     let Resume(cursor) = Resume::from_request_parts(&mut parts, &()).await.unwrap();
     assert_eq!(cursor, None, "unreadable cursors start from a snapshot");
+    // A reconnect whose own position is unreadable must not fall back to the
+    // older page cursor and replay what it already received.
+    let request = axum::http::Request::builder()
+        .uri(format!("/events?after={page}"))
+        .header("last-event-id", "nonsense")
+        .body(())
+        .unwrap();
+    let (mut parts, ()) = request.into_parts();
+    let Resume(cursor) = Resume::from_request_parts(&mut parts, &()).await.unwrap();
+    assert_eq!(cursor, None);
 }

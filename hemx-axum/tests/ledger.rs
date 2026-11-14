@@ -477,3 +477,69 @@ async fn a_resend_under_ledger_pressure_never_runs_its_handler_twice() {
     assert_eq!(again, first);
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
+
+/// A shared-storage ledger whose claim is stored before its answer arrives.
+#[derive(Clone)]
+struct SlowLedger {
+    memory: MemoryLedger,
+    claimed: Arc<Notify>,
+    answer: Arc<Notify>,
+}
+
+impl Ledger for SlowLedger {
+    async fn claim(&self, token: &Token, handle: u32) -> Claim {
+        let claim = self.memory.claim(token, handle).await;
+        self.claimed.notify_one();
+        self.answer.notified().await;
+        claim
+    }
+
+    async fn record(&self, token: &Token, response: Recorded) -> Recorded {
+        self.memory.record(token, response).await
+    }
+}
+
+#[tokio::test]
+async fn a_request_dropped_during_its_claim_still_runs_and_records_it() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ledger = SlowLedger {
+        memory: MemoryLedger::new(limits()),
+        claimed: Arc::new(Notify::new()),
+        answer: Arc::new(Notify::new()),
+    };
+    let counter = Arc::clone(&runs);
+    let registry = interactions(BUILD).on(SAVE, move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    let app = Router::new().route(
+        "/save",
+        action_with_ledger(registry, Native::new("/", feedback), ledger.clone()),
+    );
+    // The claim is stored, then the client disconnects before it returns.
+    let first = tokio::spawn(app.clone().oneshot(post(7, Some(TOKEN), true)));
+    ledger.claimed.notified().await;
+    first.abort();
+    ledger.answer.notify_one();
+    // The claimed token still runs its action; a token left claimed without a
+    // run would make every resend wait (425) forever.
+    let ran = tokio::time::timeout(Duration::from_secs(5), async {
+        while runs.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(ran.is_ok(), "the dropped request's claim never ran");
+    // A resend finds the recorded result once recording has finished.
+    let status = loop {
+        let resend = tokio::spawn(app.clone().oneshot(post(7, Some(TOKEN), true)));
+        ledger.claimed.notified().await;
+        ledger.answer.notify_one();
+        let (status, ..) = parts(resend.await.unwrap().unwrap()).await;
+        if status != StatusCode::TOO_EARLY {
+            break status;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}

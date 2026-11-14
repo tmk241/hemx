@@ -7,12 +7,11 @@ use axum::{
     Router,
 };
 use hemx_axum::{
-    interactions, runtime_js, runtime_js_hash, runtime_js_path, runtime_js_route_path,
-    runtime_js_script_src, runtime_js_source, DispatchRejection, EffectResponse, Form,
-    FormDecodeError, FromInteractionForm, HandlerErrorContext, HandlerFailure, InteractionForm,
-    InteractionFormRejection, InteractionRequest, IntoHandlerFailure, PageMode, PageRequest,
-    PageResponse, HEMX_CONTENT_TYPE, HEMX_FINGERPRINT_HEADER, HEMX_PARTIAL_HEADER,
-    HEMX_RUNTIME_CONTENT_TYPE, HEMX_TITLE_HEADER,
+    interactions, runtime_js, runtime_js_hash, runtime_js_path, runtime_js_source,
+    DispatchRejection, EffectResponse, Form, FormDecodeError, FromInteractionForm,
+    HandlerErrorContext, HandlerFailure, InteractionForm, InteractionFormRejection,
+    InteractionRequest, IntoHandlerFailure, PageMode, PageRequest, PageResponse, HEMX_CONTENT_TYPE,
+    HEMX_FINGERPRINT_HEADER, HEMX_PARTIAL_HEADER, HEMX_RUNTIME_CONTENT_TYPE, HEMX_TITLE_HEADER,
 };
 use hemx_core::{push, BuildFingerprint, Effect, Handle, IntoEffect, Slot};
 use scraper::{Html, Selector};
@@ -300,6 +299,7 @@ fn page_mode_detects_only_explicit_partial_header_values() {
         Some("false"),
         Some("0"),
         Some("TRUE"),
+        Some("true"),
         Some("invalid"),
     ] {
         let mut headers = HeaderMap::new();
@@ -308,11 +308,9 @@ fn page_mode_detects_only_explicit_partial_header_values() {
         }
         assert_eq!(PageMode::from_headers(&headers), PageMode::Full);
     }
-    for value in ["true", "1"] {
-        let mut headers = HeaderMap::new();
-        headers.insert(HEMX_PARTIAL_HEADER, value.parse().unwrap());
-        assert_eq!(PageMode::from_headers(&headers), PageMode::Partial);
-    }
+    let mut headers = HeaderMap::new();
+    headers.insert(HEMX_PARTIAL_HEADER, "1".parse().unwrap());
+    assert_eq!(PageMode::from_headers(&headers), PageMode::Partial);
 }
 
 fn rendered(html: &str) -> hemx_core::Html {
@@ -370,9 +368,14 @@ fn page_request_wraps_full_pages_and_leaves_partials_unwrapped() {
 }
 
 #[tokio::test]
-async fn page_response_stamps_the_build_of_its_rendered_html() {
-    let response = PageResponse::full(rendered("<html><main data-hemx-root>Full</main></html>"))
-        .into_response();
+async fn page_response_sends_its_rendered_html_unchanged_with_its_build() {
+    // Rendering stamps roots; the response never rewrites HTML,
+    // so marker-like text in content or trusted raw HTML stays as it is.
+    let body = concat!(
+        "<html><main data-hemx-root data-hemx-build=\"42\">Full",
+        "<script>'<p data-hemx-root>'</script></main></html>",
+    );
+    let response = PageResponse::full(rendered(body)).into_response();
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -385,61 +388,8 @@ async fn page_response_stamps_the_build_of_its_rendered_html() {
     assert!(!response.headers().contains_key(HEMX_TITLE_HEADER));
     assert_eq!(
         to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
-        b"<html><main data-hemx-root data-hemx-build=\"42\">Full</main></html>"
+        body.as_bytes()
     );
-}
-
-#[tokio::test]
-async fn page_response_keeps_every_root_build_consistent_with_its_header() {
-    for partial in [false, true] {
-        let html = rendered(concat!(
-            "<main data-hemx-build='1' data-hemx-root title='unchanged'>",
-            "<section DATA-HEMX-ROOT DATA-HEMX-BUILD=2 data-hemx-build=3></section>",
-            "<aside data-hemx-root data-hemx-build></aside>",
-            "<p data-hemx-build='7'>Not a root</p></main>",
-        ));
-        let response = if partial {
-            PageResponse::partial(html)
-        } else {
-            PageResponse::full(html)
-        }
-        .into_response();
-        let build = response.headers()[HEMX_FINGERPRINT_HEADER]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let body = to_bytes(response.into_body(), 2048).await.unwrap();
-        let body = std::str::from_utf8(&body).unwrap();
-        let document = Html::parse_fragment(body);
-        let roots: Vec<_> = document.select(&selector("[data-hemx-root]")).collect();
-        assert_eq!(roots.len(), 3);
-        for root in roots {
-            let root_build = root.value().attr("data-hemx-build");
-            assert_eq!(root_build, Some(build.as_str()));
-        }
-        assert_eq!(
-            body.to_ascii_lowercase().matches("data-hemx-build").count(),
-            4
-        );
-        assert_eq!(
-            document
-                .select(&selector("main"))
-                .next()
-                .unwrap()
-                .value()
-                .attr("title"),
-            Some("unchanged")
-        );
-        assert_eq!(
-            document
-                .select(&selector("p"))
-                .next()
-                .unwrap()
-                .value()
-                .attr("data-hemx-build"),
-            Some("7")
-        );
-    }
 }
 
 #[test]
@@ -452,7 +402,7 @@ fn partial_page_response_sets_partial_and_title_headers() {
         response.headers()[header::CONTENT_TYPE],
         "text/html; charset=utf-8"
     );
-    assert_eq!(response.headers()[HEMX_PARTIAL_HEADER], "true");
+    assert_eq!(response.headers()[HEMX_PARTIAL_HEADER], "1");
     assert_eq!(response.headers()[HEMX_TITLE_HEADER], "Docs");
 }
 
@@ -812,7 +762,7 @@ async fn interaction_request_maps_async_result_errors_to_effects() {
         )
         .with_build(BuildFingerprint(4)),
     );
-    let response = request
+    let rejection = request
         .dispatch_async(
             interactions(BuildFingerprint(4))
                 .with_state(2_u32)
@@ -820,16 +770,27 @@ async fn interaction_request_maps_async_result_errors_to_effects() {
                 .into_registry(),
         )
         .await
-        .unwrap();
+        .unwrap_err();
 
-    assert_eq!(
-        response.batch.ops,
-        vec![Slot::<String>::new(3).text("try again")]
-    );
+    assert_failure_effects(rejection, Slot::<String>::new(3).text("try again")).await;
 }
 
-#[test]
-fn interaction_request_maps_sync_result_errors_to_effects() {
+/// A failure carrying effects stays a failure, and the enhanced response to
+/// it is those effects.
+async fn assert_failure_effects(rejection: DispatchRejection, effect: Effect) {
+    let DispatchRejection::HandlerError(HandlerFailure::Effects(batch)) = &rejection else {
+        panic!("expected a failure with effects, got {rejection:?}");
+    };
+    assert_eq!(batch.ops, vec![effect]);
+    let wire = batch.to_wire().unwrap();
+    let response = rejection.into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
+    assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), wire);
+}
+
+#[tokio::test]
+async fn interaction_request_maps_sync_result_errors_to_effects() {
     fn open_project(
         State(_multiplier): State<u32>,
         Form(_input): Form<OpenProject>,
@@ -844,19 +805,16 @@ fn interaction_request_maps_sync_result_errors_to_effects() {
         )
         .with_build(BuildFingerprint(4)),
     );
-    let response = request
+    let rejection = request
         .dispatch(
             interactions(BuildFingerprint(4))
                 .with_state(2_u32)
                 .on_result(Handle::<()>::new(13), open_project)
                 .into_registry(),
         )
-        .unwrap();
+        .unwrap_err();
 
-    assert_eq!(
-        response.batch.ops,
-        vec![Slot::<String>::new(3).text("try again")]
-    );
+    assert_failure_effects(rejection, Slot::<String>::new(3).text("try again")).await;
 }
 
 #[test]
@@ -1170,7 +1128,5 @@ fn runtime_js_path_is_content_hashed() {
     assert!(path.starts_with("/hemx."));
     assert!(path.ends_with(".js"));
     assert!(path.contains(runtime_js_hash()));
-    assert_eq!(runtime_js_script_src(), path);
-    assert_eq!(runtime_js_route_path(), path);
     assert_eq!(runtime_js_hash().len(), 64);
 }

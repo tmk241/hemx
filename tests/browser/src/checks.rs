@@ -111,12 +111,58 @@ pub fn assert_report(report: &Value, origin: &str) {
         let request = single_request(&observed["requests"]);
         assert_eq!(request["method"], "GET");
         assert_eq!(
-            request["url"], "/effects-visit",
-            "server-authored relative Visit URL"
+            request["url"],
+            format!("{origin}/effects-visit"),
+            "server-authored relative Visit URL, resolved against the page"
         );
         assert_eq!(request["headers"]["X-HEMX-Partial"], "1");
         assert_eq!(observed["credentials"], json!(["same-origin"]));
         assert_eq!(observed["diagnostics"], json!([]));
+        let observed = case(report, &mut checked, "replace-radio-foreign");
+        assert_eq!(
+            observed,
+            &json!({"accepted": false, "slot": true, "fresh": false, "checked": ["theirs"], "diagnostics": 1})
+        );
+        let observed = case(report, &mut checked, "replace-radio-owned");
+        assert_eq!(
+            observed,
+            &json!({"accepted": true, "slot": false, "fresh": true, "checked": ["fresh"], "diagnostics": 0})
+        );
+        let observed = case(report, &mut checked, "replace-radio-island");
+        assert_eq!(
+            observed,
+            &json!({"accepted": false, "slot": true, "fresh": false, "checked": ["own"], "diagnostics": 1})
+        );
+        for name in ["replace-radio-form", "delta-radio-transient"] {
+            let observed = case(report, &mut checked, name);
+            assert_eq!(
+                observed,
+                &json!({"accepted": false, "fresh": false, "checked": ["theirs"], "diagnostics": 1}),
+                "{name}"
+            );
+        }
+        let observed = case(report, &mut checked, "rows-nested-root");
+        assert_eq!(
+            observed,
+            &json!({"accepted": false, "mutations": 0, "ids": ["a", "b", "c"], "diagnostics": 1})
+        );
+        let observed = case(report, &mut checked, "root-without-build");
+        assert_eq!(
+            observed,
+            &json!({"errors": 1, "mentionsBuild": true, "requests": 0, "applied": "TypeError", "text": "before"})
+        );
+        let observed = case(report, &mut checked, "root-build-removed");
+        assert_eq!(observed, &json!({"silent": true, "resumed": true}));
+        let observed = case(report, &mut checked, "api-requires-root");
+        assert_eq!(
+            observed,
+            &json!({"batchWithout": "TypeError", "batchDetached": "TypeError", "htmlWithout": "TypeError", "text": "before"})
+        );
+        let observed = case(report, &mut checked, "effect-visit-external");
+        assert_eq!(
+            observed,
+            &json!({"accepted": true, "unloading": true, "requests": 0})
+        );
         let observed = case(report, &mut checked, "effect-batch-prefix");
         // Effects are ordered, not transactional: the prefix remains, the
         // failed target stops the batch, and the later patch never runs.

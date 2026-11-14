@@ -16,14 +16,17 @@ both upstream and encoding failures to `axum::BoxError` and fails the body
 stream. It does not invent an error-event protocol; applications decide how to
 recover from a failed connection. Already-sent events cannot be recalled.
 
+
 When a client reads slower than updates arrive, `sse(stream)` coalesces waiting
 batches using the core folding rules: batches with the same ABI and fingerprint
 and no side effects may share one frame, with **every operation preserved in
 order**. No intermediate patch, row declaration, or delta is discarded or
 rewritten. Batches with side effects and differing builds remain barriers. A
-run exceeding `MAX_EFFECTS` or `MAX_BATCH_BYTES` stays in its original frames.
-This saves envelopes and SSE framing, not HTML payload or browser DOM work, and
-does not make a slow client skip a backlog.
+frame never exceeds `MAX_EFFECTS` or `MAX_BATCH_BYTES`: a batch that would
+exceed them starts the next frame. The helper reads only what the source has
+ready and holds at most one open run, so a fast source cannot grow memory for a
+slow client. This saves envelopes and SSE framing, not HTML payload or browser
+DOM work, and does not make a slow client skip a backlog.
 
 An upstream error is emitted after the batches that preceded it. Items may be
 owned `EffectBatch` values or shared ones such as `Arc<EffectBatch>`: a broadcast
@@ -37,8 +40,9 @@ would exceed the batch budget.
 
 ## Including the runtime
 
+
 Merge `hemx_axum::runtime_route()` into the Router to serve the browser runtime
-at `runtime_js_route_path()`, and include it with the typed `RuntimeScript` value. Hemplate does not accept a plain
+at `runtime_js_path()`, and include it with the typed `RuntimeScript` value. Hemplate does not accept a plain
 string in `<script src>` (even an `https:` URL there loads code), and
 `RuntimeScript` is a same-origin, content-addressed path that needs no unchecked
 constructor:
@@ -51,7 +55,7 @@ constructor:
 struct Page { runtime: hemx_axum::RuntimeScript }
 ```
 
-`runtime_js_script_src()` still returns the path as a `&'static str` for code that
+`runtime_js_path()` returns the same path as a `&'static str` for code that
 builds responses without Hemplate.
 
 ## Live updates
@@ -126,14 +130,20 @@ GET page; validation failure returns HTML (for example, HTTP 422), with
 `aria-invalid` fields and associated error messages. Never serve canonical effect
 bytes as the document for an ordinary browser submission.
 
+
 `hemx_axum::action(registry, Native::new(location, feedback))` is that route for
 generated forms. It runs the extraction guards and the registry's handler once,
 then answers the runtime's enhanced request with effects and a plain form with
-**303 See Other** to `location`, a fixed same-origin path (never one taken from
-the request, such as `Referer`). Invalid input renders `feedback(input, problem)`
-as an HTML page with status **422** and no mutation; render the same page with
-the submitted value, `aria-invalid` and an associated message. Applications do
-not inspect `Accept` themselves:
+**303 See Other** to the last `Visit` its effects declare (such as
+`push(format!("/items/{id}"))` for a created item), else to `location`, a
+fixed same-origin path; never to a location taken from the request, such as
+`Referer`. A `Visit` must be a same-origin path or an HTTP(S) URL. Invalid
+input, and a handler failure (also one returning effects), render
+`feedback(input, problem)` as an HTML page with status **422** (a
+`HandlerFailure::Response` keeps its own status and message); render the same page with
+the submitted value, `aria-invalid` and an associated message. Effects are chosen only when `Accept` names `application/hemx` with a
+nonzero quality at least that of any HTML range. Applications do not inspect
+`Accept` themselves:
 
 ```rust,ignore
 Router::new()
@@ -191,6 +201,7 @@ idempotency policy where retrying a mutation is appropriate.
 
 ## At-most-once enhanced actions
 
+
 `action_with_ledger(registry, native, ledger)` makes the browser runtime's single
 resend safe. Each enhanced POST carries a random token. The first request with a
 token runs the handler as a detached task (a dropped connection cannot cancel it
@@ -236,6 +247,7 @@ of one submission; it is not authentication, authorization or CSRF protection,
 and two separate user submissions remain two mutations.
 
 ## Bounded multipart input
+
 
 Keep Axum's whole-request limit. Add `MultipartLimits` when text/name bytes and
 file contents need separate cumulative budgets:
@@ -289,9 +301,11 @@ for a request to arrive that the page never meant to send.
 reads `Sec-Fetch-Site` before it reads the body. `cross-site` is rejected with
 403. `same-site` (for example a sibling subdomain) is also rejected unless the
 route adds `axum::Extension(AllowSameSite)`; the opt-in never admits cross-site.
-`same-origin`, `none`, and a missing header pass: older browsers and non-browser
-clients send no header, so absence is not a decision. This protects browsers
-that send the header; it does not replace your own CSRF or authorization policy.
+`same-origin` and `none` pass. A browser that does not send the header still
+sends `Origin` on a POST: then the request passes only when `Origin` names the
+host it was sent to (`Host`, or the HTTP/2 authority), so a reverse proxy must
+forward the original `Host`. A request with neither header does not come from a
+browser page and passes. This is not a session or authorization boundary.
 
 **Stale pages.** Generated action forms carry the build fingerprint in a hidden
 `__b` field next to `__h`, so native and enhanced submissions are both checked.
@@ -308,8 +322,6 @@ continue." in `data-hemx-error` outlets, and never replays the request. A native
 form without the runtime receives the plain 409 text; render your own reload page
 if that matters. A 409 without the server's fingerprint header is treated as an
 ordinary application conflict.
-
-Hemx 0.6.0 applies both checks; Hemx 0.4.0 applied neither.
 
 ## License
 

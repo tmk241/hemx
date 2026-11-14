@@ -271,23 +271,3 @@ fn gone() -> Recorded {
         body: Bytes::from_static(MESSAGE.as_bytes()),
     }
 }
-
-/// Answers for tokens the ledger will not dispatch.
-pub(crate) fn refusal(claim: &Claim) -> Option<Response> {
-    let (status, message) = match claim {
-        Claim::Running => (
-            StatusCode::TOO_EARLY,
-            "this submission is still being processed",
-        ),
-        Claim::OtherAction => (
-            StatusCode::BAD_REQUEST,
-            "this submission token belongs to another action",
-        ),
-        Claim::Unavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many submissions are in progress; try again",
-        ),
-        Claim::New | Claim::Done(_) => return None,
-    };
-    Some((status, message).into_response())
-}

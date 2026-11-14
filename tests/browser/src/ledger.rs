@@ -36,7 +36,8 @@ fn feedback(_: &InteractionForm, problem: &str) -> Html {
 }
 
 /// The handler counts its runs per case; the `running` case's real
-/// submission takes 800 ms, longer than the 250 ms browser deadline.
+/// submission takes 1500 ms, well beyond the 600 ms browser deadline: the
+/// margins keep the outcome independent of machine load.
 fn inner(map: StateMap) -> Router {
     let registry = || {
         let map = Arc::clone(&map);
@@ -51,7 +52,7 @@ fn inner(map: StateMap) -> Router {
                     progress.runs
                 };
                 if case == "running" && runs == 2 {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                 }
                 Slot::<String>::new(1).text(format!("saved {runs}"))
             }
@@ -119,7 +120,7 @@ async fn forward(
     let (parts, body) = next.run(request).await.into_parts();
     let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
     if matches!(id.as_str(), "lost" | "none") && count == 2 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
     }
     Response::from_parts(parts, body.into())
 }

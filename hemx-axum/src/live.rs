@@ -63,18 +63,21 @@ impl<S: Send + Sync> FromRequestParts<S> for Resume {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        let header = parts
-            .headers
-            .get("last-event-id")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|text| text.parse().ok());
-        let query = || {
-            parts.uri.query()?.split('&').find_map(|pair| {
+        // A reconnect's own header is newer than the page's cursor: when it is
+        // present but unreadable, the safe start is a snapshot, not the older
+        // page position, which could replay batches the client already has.
+        if let Some(header) = parts.headers.get("last-event-id") {
+            return Ok(Self(
+                header.to_str().ok().and_then(|text| text.parse().ok()),
+            ));
+        }
+        let query = parts.uri.query().and_then(|query| {
+            query.split('&').find_map(|pair| {
                 let value = pair.strip_prefix("after=")?;
                 value.parse().ok()
             })
-        };
-        Ok(Self(header.or_else(query)))
+        });
+        Ok(Self(query))
     }
 }
 
@@ -239,8 +242,8 @@ impl Live {
         Sse::new(Folding::new(items).map(move |frame| {
             let frame: Frame<Item> = frame?;
             let (last, data) = match &frame {
-                Frame::Received(item) => (item, Arc::clone(item.data())),
-                Frame::Folded(batch, last) => (last, encode_sse_batch(batch)?.into()),
+                Frame::One(item) => (item, Arc::clone(item.data())),
+                Frame::Many { batch, last } => (last, encode_sse_batch(batch)?.into()),
             };
             let id = Cursor {
                 epoch,

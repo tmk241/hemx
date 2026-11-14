@@ -2,6 +2,7 @@
 
 Build-time Hemplate analysis and typed resource generation for Hemx applications.
 
+
 Call `hemx_build::app().template_dir("templates").run()` from `build.rs`, then
 include the generated resources with `#[hemx::surface] pub mod heml {}`.
 Resources are exported only under their template's module, such as
@@ -14,9 +15,14 @@ A `#[hemx::form("name")]` model must match the controls inside the
 `<form data-hemx-form="name">` element of the template that declares it. A model
 field without such a control fails to compile with a diagnostic naming the
 form, the field and that template; a control rendered by a nested view does not
-belong to the outer form's contract.
+belong to the outer form's contract. A standalone `data-hemx-form` declares a
+form resource and lowers to `data-hemx-resource` even without a handle. An empty
+form can bind a model with no fields. Only handled forms receive generated
+`__h` and `__b` fields; authors must not supply controls with either reserved
+name inside a handled form.
 
 ## Canonical template layout
+
 
 `app().run()` checks every `.heml` file recursively under the selected template
 directory before generating artifacts, including when precomputed surfaces are
@@ -43,6 +49,7 @@ This opt-out affects layout checking only, not resource validation or transforms
 
 ## Slots, rows, and collections
 
+
 Declare collections explicitly, including initially empty ones:
 
 ```html
@@ -55,7 +62,8 @@ Declare collections explicitly, including initially empty ones:
 For a template named `list.heml`, the generated capabilities are:
 
 - `list::summary.put(&view)`, `.replace(&view)`, `.text(value)`, and `.set(value)`
-  update an ordinary slot. Ordinary slots do not expose collection rows.
+  update an ordinary slot. `list::summary.focus()` focuses it. Ordinary slots
+  do not expose collection rows.
 - `list::rows.set(&rows)` declares the collection's complete content: every
   `Hemplate + KeyedPartial` row, in order.
 - `list::rows.transition(&before, &after, &changed)` changes the collection
@@ -79,12 +87,20 @@ For example:
 
 ```html
 <template h-for="row in &self.rows" h-key="row.id">
-  <li data-hemx-slot="row_body">{+ row.title +}</li>
+  <li data-hemx-slot="row_body" +data-hemx-key="row.id">{+ row.title +}</li>
 </template>
 ```
 
+`h-key` is loop inference metadata, not rendered HTML. It is valid on any
+element with `h-for` and rejected elsewhere. The key must also be rendered using
+`data-hemx-key` or `+data-hemx-key` on the slot or an ancestor inside that same
+loop iteration. A template wrapper does not render a key, and a key outside the
+loop or across a root/island boundary does not identify the row. Missing keys
+fail the build with the slot's template location and a suggested binding.
+
 This declares `row_body.replace(row)` and `.replace_keyed(key, &view)`. It does
-not declare a collection.
+not declare a collection. `row_body.focus(key)` focuses precisely that keyed row.
+Typed focus uses normal browser scrolling, like form-field focus.
 
 For a keyed row, `replace` reconciles the row itself when the view renders
 one element carrying that row's `data-hemx-key`; it never nests that wrapper.
@@ -120,6 +136,8 @@ resources retain their own generated IDs.
 
 ## Composed rendering and determinism
 
+
+
 Lowering happens while templates compile. `run()` writes one Hemplate transform
 per template into `OUT_DIR` and points the derive macro at it with
 `cargo:rustc-env`. The transform replaces authored markers with runtime markers
@@ -138,10 +156,24 @@ handled form needs a closing tag (`<form ...></form>`) to hold its fields; a
 self-closing `<form .../>` is rejected.
 Authoring names must remain globally unique across templates for each resource
 kind; ambiguous names are rejected, never guessed or assigned fallback IDs.
+Rust keywords, `_`, and names colliding with generated items (such as the handle
+table `ALL_IDS` or form `_FIELDS` / `_CONTRACT` constants) are build errors with
+template-source diagnostics. Distinct symbols that collide at the numeric ID
+level also fail the build, naming both symbols.
 
 Resource IDs remain deterministic from resource kind and template/name. Slot
 role is part of the semantic build fingerprint, so changing an ordinary slot to
 a row or collection changes compatibility even when its resource ID is stable.
+The fingerprint also frames each control's name, kind, multiplicity,
+requiredness and numeric range metadata, plus each handle's form binding and
+parameter names. A changed request contract therefore changes compatibility.
+
+Relative template directories and supplied surface paths resolve against the
+package root. Resource identities must remain relative to the template directory;
+absolute checkout locations never enter symbols, IDs or fingerprints. Supplied
+surfaces require their matching source file, and read errors report its path
+while retaining the underlying I/O cause and kind. Rust context discovery sorts
+source traversal and rejects ambiguous bare struct names, naming both files.
 Unchanged inputs and generator contracts produce byte-identical artifacts, and
 no-op builds do not rewrite them.
 

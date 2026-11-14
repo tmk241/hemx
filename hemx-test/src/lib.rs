@@ -202,13 +202,18 @@ impl EffectInspector {
         );
     }
 
+    // Text means the decoded text content of the update, not its markup: an
+    // attribute value never matches, and escaped characters match as written.
     fn has_text_update_containing(&self, resource: ResourceId, needle: &str) -> bool {
-        self.batch.ops.iter().any(|op| {
-            matches!(
-                op,
-                Effect::Patch { target, html, .. }
-                    if target.resource == resource && html.as_str().contains(needle)
-            )
+        self.batch.ops.iter().any(|op| match op {
+            Effect::Patch { target, html, .. } if target.resource == resource => {
+                scraper::Html::parse_fragment(html.as_str())
+                    .root_element()
+                    .text()
+                    .collect::<String>()
+                    .contains(needle)
+            }
+            _ => false,
         })
     }
 
@@ -377,12 +382,14 @@ impl EffectInspector {
         })
     }
 
-    /// Assert that the batch requests a push navigation to a URL.
+    /// Whether the batch requests a push navigation (a new history entry) to
+    /// a URL; a replace navigation such as `hemx_core::replace` does not count.
     pub fn pushes_to(&self, url: &str) -> bool {
         self.batch.ops.iter().any(|op| {
             matches!(
                 op,
-                Effect::Visit { url: actual_url, .. } if actual_url == url
+                Effect::Visit { url: actual_url, history: hemx_core::HistoryMode::Push }
+                    if actual_url == url
             )
         })
     }

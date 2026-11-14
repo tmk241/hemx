@@ -112,7 +112,7 @@ async fn page_has_lowered_resources_native_fields_and_the_real_runtime() {
     }
 
     let script = attr(&document, "script", "src");
-    assert_eq!(script, hemx_axum::runtime_js_route_path());
+    assert_eq!(script, hemx_axum::runtime_js_path());
     // Served by the adapter's runtime route; the application wrote no handler.
     let response = app
         .oneshot(Request::get(script).body(Body::empty()).unwrap())

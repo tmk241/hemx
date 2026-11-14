@@ -13,11 +13,9 @@ use axum::routing::{get, post, MethodRouter};
 use axum::Router;
 use hemx_core::Html;
 
-use crate::ledger::{
-    refusal, Claim, Ledger, Recorded, Token, HEMX_LEDGER_HEADER, HEMX_TOKEN_HEADER,
-};
+use crate::ledger::{Claim, Ledger, Recorded, Token, HEMX_LEDGER_HEADER, HEMX_TOKEN_HEADER};
 use crate::{
-    runtime_js, runtime_js_route_path, DispatchRejection, HandlerFailure, HandlerRegistry,
+    runtime_js, runtime_js_path, DispatchRejection, HandlerFailure, HandlerRegistry,
     InteractionForm, InteractionRequest, PageResponse, HEMX_CONTENT_TYPE,
 };
 
@@ -25,9 +23,12 @@ type Feedback = dyn Fn(&InteractionForm, &str) -> Html + Send + Sync;
 
 /// What a native submission of an action receives.
 ///
-/// Success redirects (303) to a fixed same-origin path, never to a location
-/// taken from the request. Invalid input renders `feedback` from the submitted
-/// text fields and the validation message, with status 422 and no mutation.
+/// Success redirects (303) to the last [`Visit`](hemx_core::Effect::Visit) the
+/// handler's effects declare, such as `push(format!("/items/{id}"))` for a
+/// created item, else to a fixed same-origin path; never to a location taken
+/// from the request. Invalid input, and a handler failure, render `feedback`
+/// from the submitted text fields and a message, with status 422 (a failure
+/// that declares a response keeps its status and message).
 #[derive(Clone)]
 pub struct Native {
     location: &'static str,
@@ -45,12 +46,8 @@ impl Native {
         location: &'static str,
         feedback: impl Fn(&InteractionForm, &str) -> Html + Send + Sync + 'static,
     ) -> Self {
-        let same_origin = location.starts_with('/')
-            && !location.starts_with("//")
-            && !location.starts_with("/\\")
-            && !location.chars().any(|c| c.is_control() || c == '\\');
         assert!(
-            same_origin,
+            same_origin_path(location),
             "native redirect location `{location}` must be an absolute path on this origin"
         );
         Self {
@@ -58,6 +55,20 @@ impl Native {
             feedback: Arc::new(feedback),
         }
     }
+}
+
+/// An absolute path on this origin, which no browser resolves elsewhere.
+fn same_origin_path(location: &str) -> bool {
+    location.starts_with('/')
+        && !location.starts_with("//")
+        && !location.chars().any(|c| c.is_control() || c == '\\')
+}
+
+fn last_visit(batch: &hemx_core::EffectBatch) -> Option<&str> {
+    batch.ops.iter().rev().find_map(|effect| match effect {
+        hemx_core::Effect::Visit { url, .. } => Some(url.as_str()),
+        _ => None,
+    })
 }
 
 /// A POST route that dispatches `registry` for enhanced and native submissions.
@@ -114,26 +125,40 @@ where
             let Some(token) = token.to_str().ok().and_then(Token::parse) else {
                 return (StatusCode::BAD_REQUEST, "malformed submission token").into_response();
             };
-            let mut response = match ledger.claim(&token, request.form().handle_id).await {
-                Claim::New => {
-                    let task = {
-                        let registry = Arc::clone(&registry);
-                        let ledger = Arc::clone(&ledger);
-                        let token = token.clone();
-                        tokio::spawn(async move {
-                            record_action(&*ledger, &token, async move {
-                                answer(&registry, &native, true, request).await
-                            })
-                            .await
-                        })
-                    };
-                    task.await
-                        .expect("ledger recording task panicked")
-                        .into_response()
+            // Claiming, dispatch and recording run detached from this request:
+            // once a ledger may have claimed the token, a dropped connection
+            // must not leave it claimed without a run or a recorded result.
+            let handle = request.form().handle_id;
+            let task = tokio::spawn(async move {
+                match ledger.claim(&token, handle).await {
+                    Claim::New => record_action(&*ledger, &token, async move {
+                        answer(&registry, &native, true, request).await
+                    })
+                    .await
+                    .into_response(),
+                    Claim::Done(recorded) => recorded.into_response(),
+                    Claim::Running => refused(
+                        StatusCode::TOO_EARLY,
+                        "this submission is still being processed",
+                    ),
+                    Claim::OtherAction => refused(
+                        StatusCode::BAD_REQUEST,
+                        "this submission token belongs to another action",
+                    ),
+                    Claim::Unavailable => refused(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "too many submissions are in progress; try again",
+                    ),
                 }
-                Claim::Done(recorded) => recorded.into_response(),
-                claim => refusal(&claim).expect("non-dispatching claim has a refusal"),
-            };
+            });
+            // Only a panicking ledger can fail the task; record_action already
+            // turns a panicking handler into a recorded failure.
+            let mut response = task.await.unwrap_or_else(|_| {
+                refused(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the submission ledger failed",
+                )
+            });
             response
                 .headers_mut()
                 .insert(HEMX_LEDGER_HEADER, HeaderValue::from_static("1"));
@@ -147,17 +172,58 @@ pub fn runtime_route<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    Router::new().route(runtime_js_route_path(), get(|| async { runtime_js() }))
+    Router::new().route(runtime_js_path(), get(|| async { runtime_js() }))
 }
 
+fn refused(status: StatusCode, message: &'static str) -> Response {
+    (status, message).into_response()
+}
+
+/// Whether the request prefers effects to a document.
+///
+/// Effects must be named explicitly with a nonzero quality, at least as high
+/// as any range covering HTML (`text/html`, `text/*`, `*/*`). Wildcards alone
+/// never select effects, and `q=0` excludes a type.
 fn wants_effects(headers: &HeaderMap) -> bool {
-    headers
+    let mut effects = 0u16;
+    let mut html = 0u16;
+    for range in headers
         .get_all(header::ACCEPT)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .filter_map(|part| part.split(';').next())
-        .any(|media| media.trim().eq_ignore_ascii_case(HEMX_CONTENT_TYPE))
+    {
+        let mut parts = range.split(';');
+        let media = parts.next().unwrap_or_default().trim();
+        let quality = parts
+            .filter_map(|parameter| parameter.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+            .map_or(Some(1000), |(_, value)| quality(value.trim()))
+            .unwrap_or(0);
+        if media.eq_ignore_ascii_case(HEMX_CONTENT_TYPE) {
+            effects = effects.max(quality);
+        } else if ["text/html", "text/*", "*/*"]
+            .iter()
+            .any(|html_range| media.eq_ignore_ascii_case(html_range))
+        {
+            html = html.max(quality);
+        }
+    }
+    effects > 0 && effects >= html
+}
+
+/// An RFC 9110 quality value in thousandths; `None` when malformed.
+fn quality(value: &str) -> Option<u16> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let thousandths = format!("{fraction:0<3}").parse::<u16>().ok()?;
+    match whole {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
 }
 
 async fn answer(
@@ -174,11 +240,29 @@ async fn answer(
         return result.into_response();
     };
     match result {
-        Ok(_) => Redirect::to(native.location).into_response(),
+        // The handler may name where its result lives (a created item's page)
+        // with a Visit; a document follows the last one, as the runtime would.
+        Ok(response) => match last_visit(&response.batch) {
+            None => Redirect::to(native.location).into_response(),
+            // The codec's rule: what the runtime would navigate to, a document can.
+            Some(url) if hemx_core::is_visit_url(url) => Redirect::to(url).into_response(),
+            Some(url) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "the action's Visit `{url}` is neither a same-origin path nor an HTTP(S) URL"
+                ),
+            )
+                .into_response(),
+        },
         Err(DispatchRejection::InvalidForm { message, .. }) => feedback(native, &input, &message),
-        // Failure effects are for the browser runtime; a document cannot apply them.
+        // A handler failure is feedback for a document too, never a success.
+        // Its effects are for the browser runtime, which a document cannot run;
+        // a declared response keeps its status and message.
         Err(DispatchRejection::HandlerError(HandlerFailure::Effects(_))) => {
             feedback(native, &input, "the action could not be completed")
+        }
+        Err(DispatchRejection::HandlerError(HandlerFailure::Response { status, message })) => {
+            feedback_with_status(native, &input, status, &message)
         }
         Err(rejection) => rejection.into_response(),
     }
@@ -207,8 +291,17 @@ pub(super) async fn record_action(
 }
 
 fn feedback(native: &Native, input: &InteractionForm, message: &str) -> Response {
+    feedback_with_status(native, input, StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn feedback_with_status(
+    native: &Native,
+    input: &InteractionForm,
+    status: StatusCode,
+    message: &str,
+) -> Response {
     (
-        StatusCode::UNPROCESSABLE_ENTITY,
+        status,
         PageResponse::full((native.feedback)(input, message)),
     )
         .into_response()

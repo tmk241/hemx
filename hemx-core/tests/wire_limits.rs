@@ -94,7 +94,8 @@ fn field_cases(value: &str) -> Vec<(String, Effect, usize)> {
         (
             "visit URL".into(),
             Effect::Visit {
-                url: value.into(),
+                // A path keeps the field length while staying a valid Visit URL.
+                url: format!("/{}", &value[1..]),
                 history: HistoryMode::Push,
             },
             21,
@@ -205,7 +206,9 @@ fn every_nested_field_accepts_exact_budget_and_rejects_one_over() {
 
 #[test]
 fn field_budgets_count_utf8_bytes_not_characters() {
-    let exact = "é".repeat(MAX_FIELD_BYTES / 2);
+    // A path of two-byte characters, filled up to exactly the field budget.
+    let exact = format!("/{}x", "é".repeat(MAX_FIELD_BYTES / 2 - 1));
+    assert_eq!(exact.len(), MAX_FIELD_BYTES);
     let valid = batch(vec![Effect::Visit {
         url: exact.clone(),
         history: HistoryMode::Push,

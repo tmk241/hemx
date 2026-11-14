@@ -1,7 +1,8 @@
 //! Canonical producer bytes for the independent browser boundary probe.
 use hemx::advanced::{
-    BuildFingerprint, Effect, EffectBatch, PatchMode, ResourceId, ResourceKind, ResourceRef,
-    SafeHtml, WireError, EFFECT_BATCH_ABI_VERSION, MAX_BATCH_BYTES, MAX_EFFECTS, MAX_FIELD_BYTES,
+    BuildFingerprint, Effect, EffectBatch, HistoryMode, PatchMode, ResourceId, ResourceKind,
+    ResourceRef, SafeHtml, WireError, EFFECT_BATCH_ABI_VERSION, MAX_BATCH_BYTES, MAX_EFFECTS,
+    MAX_FIELD_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -108,6 +109,20 @@ pub fn cases() -> Value {
     .to_wire()
     .unwrap();
     rejected.push(json!({"name": "fingerprint", "wire": packed(&fingerprint)}));
+    // A Visit to another scheme, which the encoder refuses, spliced into a
+    // canonical envelope: decoders reject the batch.
+    let script = "javascript:parent.visitScriptRan=1";
+    let placeholder = format!("/{}", "x".repeat(script.len() - 1));
+    let mut visit = encode(vec![Effect::Visit {
+        url: placeholder.clone(),
+        history: HistoryMode::Push,
+    }]);
+    let at = visit
+        .windows(placeholder.len())
+        .position(|bytes| bytes == placeholder.as_bytes())
+        .unwrap();
+    visit[at..at + script.len()].copy_from_slice(script.as_bytes());
+    rejected.push(negative("visit-scheme", visit, WireError::InvalidUrl));
 
     let exact_string = encode(vec![patch("after"), patch(&"x".repeat(MAX_FIELD_BYTES))]);
     let mut over_string = exact_string.clone();
@@ -170,8 +185,83 @@ pub fn cases() -> Value {
             {"name": "batch-exact", "wire": packed(&exact_batch), "dispatches": 4, "payloadBytes": 3 * MAX_FIELD_BYTES + remainder, "textLength": 5},
             {"name": "effects-exact", "wire": packed(&exact_effects), "dispatches": MAX_EFFECTS - 1, "payloadBytes": 0, "textLength": 5}
         ],
-        "invalid": rejected
+        "invalid": rejected,
+        "visits": visit_parity()
     })
+}
+
+/// Visit URLs with the Rust codec's verdict, each in canonical bytes (a
+/// rejected URL spliced over a placeholder of the same length), so the browser
+/// decoder can be compared with `is_visit_url` URL by URL.
+fn visit_parity() -> Value {
+    let urls = [
+        "/",
+        "/items/7?tab=2#top",
+        "https://example.com",
+        "HTTP://example.com:8080/a?b",
+        "http://[::1]:65535/x",
+        "items/7",
+        "?page=2",
+        "//example.com/path",
+        "javascript:alert(1)",
+        "http://?x",
+        "http://:80/",
+        "http://[broken/",
+        "http://[example]/",
+        "http://a:65536/",
+        "http://a:/",
+        "https://user:secret@example.com/",
+        "http://b\u{fc}cher.example/",
+        "/a b",
+        "/a\u{a0}b",
+        "/a\u{85}b",
+        "/a\u{2028}b",
+        "/a\u{feff}b",
+        "/a\u{200b}b",
+        "/a\\b",
+    ];
+    let cases: Vec<Value> = urls
+        .iter()
+        .map(|&url| {
+            let accepted = hemx::advanced::is_visit_url(url);
+            let visit = |url: String| {
+                batch(vec![Effect::Visit {
+                    url,
+                    history: HistoryMode::Push,
+                }])
+            };
+            let bytes = if accepted {
+                encode(vec![Effect::Visit {
+                    url: url.to_owned(),
+                    history: HistoryMode::Push,
+                }])
+            } else {
+                assert_eq!(
+                    visit(url.to_owned()).to_wire(),
+                    Err(WireError::InvalidUrl),
+                    "{url:?}"
+                );
+                let placeholder = format!("/{}", "x".repeat(url.len() - 1));
+                let mut bytes = encode(vec![Effect::Visit {
+                    url: placeholder.clone(),
+                    history: HistoryMode::Push,
+                }]);
+                let at = bytes
+                    .windows(placeholder.len())
+                    .position(|window| window == placeholder.as_bytes())
+                    .unwrap();
+                bytes[at..at + url.len()].copy_from_slice(url.as_bytes());
+                assert_eq!(
+                    EffectBatch::from_wire(&bytes),
+                    Err(WireError::InvalidUrl),
+                    "{url:?}"
+                );
+                bytes
+            };
+            json!({"url": url, "accepted": accepted, "wire": packed(&bytes)})
+        })
+        .collect();
+    Value::Array(cases)
 }
 
 #[cfg(test)]
@@ -180,7 +270,7 @@ mod tests {
     fn canonical_boundary_cases_are_compact_and_checked() {
         let value = super::cases();
         assert_eq!(value["valid"].as_array().unwrap().len(), 5);
-        assert_eq!(value["invalid"].as_array().unwrap().len(), 16);
+        assert_eq!(value["invalid"].as_array().unwrap().len(), 17);
         assert!(serde_json::to_vec(&value).unwrap().len() < 200_000);
     }
 }

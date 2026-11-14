@@ -31,7 +31,7 @@ pub(super) fn template_transform(
             .iter()
             .filter(|attr| attr.origin == AttributeOrigin::Static)
         {
-            if let Some(text) = lowered_attribute(resources, source, attr) {
+            if let Some(text) = lowered_attribute(resources, fingerprint, source, attr) {
                 edits.push(Edit {
                     range: attr.span.clone(),
                     text,
@@ -39,7 +39,7 @@ pub(super) fn template_transform(
             }
         }
         if tag == "form" {
-            if let Some(edit) = action_fields(resources, fingerprint, surface, node) {
+            if let Some(edit) = action_fields(resources, fingerprint, node) {
                 edits.push(edit);
             }
         }
@@ -53,10 +53,16 @@ pub(super) fn template_transform(
 
 fn lowered_attribute(
     resources: &Resources,
+    fingerprint: u64,
     source: &str,
     attr: &SurfaceAttribute,
 ) -> Option<String> {
     let raw = &source[attr.span.clone()];
+    // A root names the build that rendered it, so the browser runtime and the
+    // server can tell a stale page; nothing rewrites rendered HTML for it.
+    if attr.name == "data-hemx-root" {
+        return Some(format!("{raw} data-hemx-build=\"{fingerprint}\""));
+    }
     let raw_value = raw.split_once('=').map(|(_, value)| value.trim_start())?;
     let quote = if raw_value.starts_with('\'') {
         '\''
@@ -84,45 +90,22 @@ fn lowered_attribute(
             let form = resources.forms.get(ident.as_ref()?)?;
             Some(marker("data-hemx-resource", &form.resource.id.to_string()))
         }
-        // `h-key` on an ordinary element is the authored spelling of a row key.
-        "h-key" => Some(format!("data-hemx-key={raw_value}")),
         _ => None,
     }
 }
 
 /// A handled form carries its handle and build so native and enhanced
 /// submissions are both dispatched and checked by the server.
-fn action_fields(
-    resources: &Resources,
-    fingerprint: u64,
-    surface: &SurfaceDocument,
-    node: &SurfaceNode,
-) -> Option<Edit> {
+fn action_fields(resources: &Resources, fingerprint: u64, node: &SurfaceNode) -> Option<Edit> {
     let handle = static_attr(&node.attrs, "data-hemx-handle")?;
     let handle = resources.handles.get(&rust_ident(&handle)?)?;
     let offset = node.content_start?;
-    let authored = |name: &str| {
-        surface
-            .forms
-            .iter()
-            .find(|form| form.node == node.id)
-            .is_some_and(|form| form.controls.iter().any(|control| control.name == name))
-    };
-    let mut text = String::new();
-    if !authored("__h") {
-        text.push_str(&format!(
-            "<input type=\"hidden\" name=\"__h\" value=\"{}\">",
-            handle.id
-        ));
-    }
-    if !authored("__b") {
-        text.push_str(&format!(
-            "<input type=\"hidden\" name=\"__b\" value=\"{fingerprint}\">"
-        ));
-    }
-    (!text.is_empty()).then_some(Edit {
+    Some(Edit {
         range: offset..offset,
-        text,
+        text: format!(
+            "<input type=\"hidden\" name=\"__h\" value=\"{}\"><input type=\"hidden\" name=\"__b\" value=\"{fingerprint}\">",
+            handle.id
+        ),
     })
 }
 

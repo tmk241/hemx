@@ -70,10 +70,10 @@ async function observeLifecycleCases({ observe, root, apply, cases, waitFor, pau
       reply(index, name = "empty", code = 200) {
         const bytes = name === "empty" ? cases.wire.empty : cases.lifecycle.wire[name];
         if (!bytes) throw new Error(`missing lifecycle wire: ${name}`);
-        requests[index].resolve(new w.Response(new w.Uint8Array(bytes), { status: code, headers: { "Content-Type": "application/hemx" } }));
+        requests[index].resolve(new w.Response(new w.Uint8Array(bytes), { status: code, headers: { "Content-Type": "application/hemx", "X-Hemx-Fingerprint": "0" } }));
       },
       reject(index) { requests[index].reject(new w.TypeError("controlled network failure")); },
-      bad(index) { requests[index].resolve(new w.Response(new w.Uint8Array([0]), { headers: { "Content-Type": "application/hemx" } })); },
+      bad(index) { requests[index].resolve(new w.Response(new w.Uint8Array([0]), { headers: { "Content-Type": "application/hemx", "X-Hemx-Fingerprint": "0" } })); },
       // Controlled-request fixtures have no scheduling attributes. Their only
       // runtime timeouts are the live request deadlines (runner waits live in
       // the parent window), so clearing one is observable finalization.
@@ -209,7 +209,7 @@ async function observeLifecycleCases({ observe, root, apply, cases, waitFor, pau
     await waitFor(() => requestsFor(w, "poll") > 0, "native polling");
     const inserted = d.createElement("button");
     inserted.setAttribute("type", "button"); inserted.setAttribute("data-hemx-action", "7");
-    inserted.setAttribute("data-hemx-param-probe", "inserted"); inserted.setAttribute("data-hemx-interval", "55");
+    inserted.setAttribute("data-hemx-param-probe", "inserted"); inserted.setAttribute("data-hemx-every", "55");
     await mutate(w, d, () => owner.append(inserted));
     await waitFor(() => requestsFor(w, "inserted") > 0, "inserted polling adapter");
     const initial = active(state.intervals);
@@ -217,21 +217,19 @@ async function observeLifecycleCases({ observe, root, apply, cases, waitFor, pau
     const rescanned = active(state.intervals);
     await mutate(w, d, () => poll.setAttribute("data-hemx-every", "65"));
     const changed = active(state.intervals);
-    await mutate(w, d, () => poll.setAttribute("data-hemx-interval", "75"));
-    const precedence = active(state.intervals);
     const beforeChangedTick = requestsFor(w, "poll");
-    await waitFor(() => state.fired.some(item => item.repeat && item.ms === 75) && requestsFor(w, "poll") > beforeChangedTick, "reconfigured native polling dispatch");
-    await mutate(w, d, () => { poll.removeAttribute("data-hemx-interval"); poll.removeAttribute("data-hemx-every"); inserted.remove(); });
+    await waitFor(() => state.fired.some(item => item.repeat && item.ms === 65) && requestsFor(w, "poll") > beforeChangedTick, "reconfigured native polling dispatch");
+    await mutate(w, d, () => { poll.removeAttribute("data-hemx-every"); inserted.remove(); });
     const removed = active(state.intervals);
     await mutate(w, d, () => owner.append(inserted));
     const before = requestsFor(w, "inserted");
     await waitFor(() => requestsFor(w, "inserted") > before, "reattached polling adapter");
     const reattached = active(state.intervals);
     await mutate(w, d, () => owner.remove());
-    return { initial, rescanned, changed, precedence, removed, reattached, final: active(state.intervals), diagnostics: w.observed.diagnostics };
+    return { initial, rescanned, changed, removed, reattached, final: active(state.intervals), diagnostics: w.observed.diagnostics };
   }, "0", trackNatives);
 
-  await observe("lifecycle-polling-ownership", root('<section id="gate"><button id="poll" type="button" data-hemx-action="7" data-hemx-every="40">Poll</button></section><div data-hemx-island="widget"><button type="button" data-hemx-action="7" data-hemx-every="45">Ignored</button><aside data-hemx-root data-hemx-build="0"><button type="button" data-hemx-action="7" data-hemx-interval="55">Nested</button></aside></div>') + '<main id="other" data-hemx-root data-hemx-build="0"></main>', async (w, d) => {
+  await observe("lifecycle-polling-ownership", root('<section id="gate"><button id="poll" type="button" data-hemx-action="7" data-hemx-every="40">Poll</button></section><div data-hemx-island="widget"><button type="button" data-hemx-action="7" data-hemx-every="45">Ignored</button><aside data-hemx-root data-hemx-build="0"><button type="button" data-hemx-action="7" data-hemx-every="55">Nested</button></aside></div>') + '<main id="other" data-hemx-root data-hemx-build="0"></main>', async (w, d) => {
     const state = w.lifecycleNative, gate = d.querySelector("#gate"), poll = d.querySelector("#poll"), other = d.querySelector("#other"), owner = d.querySelector("main");
     const initial = active(state.intervals);
     await mutate(w, d, () => gate.setAttribute("data-hemx-island", "editor"));

@@ -333,20 +333,109 @@ where
     }
 }
 
-/// Reject requests the browser itself marks as cross-site. A missing header
-/// (older browsers, non-browser clients) is not a decision either way.
+/// Reject requests the browser itself marks as cross-site.
+///
+/// Browsers without `Sec-Fetch-Site` still send `Origin` on a POST: there a
+/// request is accepted only when its `Origin` names the host it was sent to.
+/// A request with neither header does not come from a browser page (a script
+/// or server-side client), which this check is not about.
 fn check_fetch_site(request: &Request<Body>) -> Result<(), InteractionFormRejection> {
-    let site = request
-        .headers()
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok());
-    match site {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    match header("sec-fetch-site") {
         Some("cross-site") => Err(InteractionFormRejection::CrossSite),
         Some("same-site") if request.extensions().get::<AllowSameSite>().is_none() => {
             Err(InteractionFormRejection::CrossSite)
         }
-        _ => Ok(()),
+        Some(_) => Ok(()),
+        None => {
+            let mut origins = request.headers().get_all(header::ORIGIN).iter();
+            let Some(origin) = origins.next() else {
+                return Ok(());
+            };
+            let single = origins.next().is_none();
+            let same = single
+                && origin
+                    .to_str()
+                    .ok()
+                    .zip(request_host(request))
+                    .is_some_and(|(origin, host)| same_authority(origin, &host));
+            if same {
+                Ok(())
+            } else {
+                Err(InteractionFormRejection::CrossSite)
+            }
+        }
     }
+}
+
+/// The host (with port) the request was sent to: `Host`, or the authority of
+/// an HTTP/2 request.
+fn request_host(request: &Request<Body>) -> Option<String> {
+    request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(|authority| authority.as_str())
+        })
+        .map(str::to_owned)
+}
+
+/// Whether a serialized `Origin` (`scheme://host[:port]`) names `authority`:
+/// the same host, ASCII case-insensitively, and the same port, where an omitted
+/// port is the default of the origin's scheme. `null` and other schemes never do.
+fn same_authority(origin: &str, authority: &str) -> bool {
+    let Some((scheme, origin_authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        return false;
+    };
+    match (
+        host_and_port(origin_authority, default_port),
+        host_and_port(authority, default_port),
+    ) {
+        (Some(origin), Some(requested)) => origin == requested,
+        _ => false,
+    }
+}
+
+/// An authority split into its lowercased host (IPv6 kept in brackets) and
+/// port; `None` when it is not a plain `host[:port]`.
+fn host_and_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
+        return None;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (address, rest) = bracketed.split_once(']')?;
+            (format!("[{address}]"), rest)
+        }
+        None => match authority.split_once(':') {
+            Some((host, _)) => (host.to_owned(), &authority[host.len()..]),
+            None => (authority.to_owned(), ""),
+        },
+    };
+    let port = match port.strip_prefix(':') {
+        None if port.is_empty() => default_port,
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+            digits.parse().ok()?
+        }
+        _ => return None,
+    };
+    (!host.is_empty() && host != "[]").then(|| (host.to_ascii_lowercase(), port))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

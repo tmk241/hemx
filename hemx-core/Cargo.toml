@@ -22,6 +22,5 @@ default = ["std"]
 std = ["serde/std"]
 
 [dependencies]
-hemplate-runtime = { version = "0.4.0", default-features = false }
-postcard = { version = "1", default-features = false, features = ["alloc"] }
+hemplate-runtime = { version = "0.6.0", default-features = false }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

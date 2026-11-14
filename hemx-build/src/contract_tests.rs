@@ -145,14 +145,23 @@ fn timeout_static_boundaries_and_dynamic_values_are_allowed() {
             assert!(inspect(&source).is_ok(), "rejected {source}");
         }
     }
-    // The stricter timeout bounds must not change existing duration attributes.
-    for attr in ["debounce", "throttle", "every", "interval"] {
-        for value in ["0", "2147483648ms", "18446744073709551616s"] {
-            let source =
-                format!(r#"<button data-hemx-handle="save" data-hemx-{attr}="{value}"></button>"#);
+    // Other durations follow the same browser rule, where zero means "off".
+    for attr in ["debounce", "throttle", "every"] {
+        let source = |value: &str| {
+            format!(r#"<button data-hemx-handle="save" data-hemx-{attr}="{value}"></button>"#)
+        };
+        for value in ["0", "2147483647ms", "2147483s"] {
             assert!(
-                inspect(&source).is_ok(),
-                "rejected legacy duration {source}"
+                inspect(&source(value)).is_ok(),
+                "rejected {}",
+                source(value)
+            );
+        }
+        for value in ["2147483648ms", "2147484s", "18446744073709551616s"] {
+            assert!(
+                inspect(&source(value)).is_err(),
+                "accepted {}",
+                source(value)
             );
         }
     }
@@ -178,7 +187,7 @@ fn slot_roles_are_explicit_and_conflicts_fail_closed() {
             SlotRole::Row,
         ),
         (
-            r#"<template h-for="row in &self.rows" h-key="row.id"><section data-hemx-slot="rows"></section></template>"#,
+            r#"<template h-for="row in &self.rows" h-key="row.id"><section data-hemx-slot="rows" +data-hemx-key="row.id"></section></template>"#,
             SlotRole::Row,
         ),
         (
@@ -308,6 +317,36 @@ fn resource_marker_conflicts_report_the_source_and_both_declarations() {
     }
 }
 
+/// The workspace's target and build directories as Cargo reports them, so the
+/// real dependencies are built once and shared with the rest of the test run.
+/// Final libraries land in the target directory, their dependencies in the
+/// build directory, which newer Cargo keeps apart; the test executable's own
+/// path says neither.
+fn workspace_dirs() -> (PathBuf, PathBuf) {
+    let output = Command::new("cargo")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "cargo metadata failed");
+    let metadata = String::from_utf8(output.stdout).unwrap();
+    let field = |name: &str| {
+        let key = format!("\"{name}\":\"");
+        let start = metadata.find(&key)? + key.len();
+        let end = start + metadata[start..].find('"')?;
+        Some(PathBuf::from(metadata[start..end].replace("\\\\", "\\")))
+    };
+    let target = field("target_directory").expect("cargo metadata names the target directory");
+    let build = field("build_directory").unwrap_or_else(|| target.clone());
+    (target, build)
+}
+
 fn assert_success(output: Output, operation: &str) {
     assert!(
         output.status.success(),
@@ -327,7 +366,7 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
     for (name, source) in [
         (
             "parent",
-            r#"<main data-hemx-root><section data-hemx-slot="outlet">{+ Child +}</section><ul data-hemx-collection="rows"></ul><template h-for="row in &self.rows" h-key="row"><li data-hemx-slot="repeated"></li></template></main>"#,
+            r#"<main data-hemx-root><section data-hemx-slot="outlet">{+ Child +}</section><form data-hemx-form="native_profile"><input name="name"></form><li data-hemx-slot="static_row" data-hemx-key="7"></li><li h-for="row in &self.rows" h-key="row" +data-hemx-key="row" data-hemx-slot="element_row"></li><ul data-hemx-collection="rows"></ul><template h-for="row in &self.rows" h-key="row"><li data-hemx-slot="repeated" +data-hemx-key="row"></li></template></main>"#,
         ),
         (
             "child",
@@ -338,6 +377,11 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
             r#"<section data-hemx-slot='grandchild_text'><form data-hemx-form='editor' data-hemx-handle='save' data-hemx-timeout='120s'><button>Save</button></form></section>"#,
         ),
         ("trusted", r#"<p>{+ self.text +}{+= self.raw =+}</p>"#),
+        // Rust's type and value namespaces may legitimately share names.
+        (
+            "render",
+            r#"<div data-hemx-slot="SlotTarget"></div><button data-hemx-handle="handles"></button><form data-hemx-form="forms"></form>"#,
+        ),
     ] {
         std::fs::write(templates.join(format!("{name}.heml")), source).unwrap();
     }
@@ -354,15 +398,7 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
 
     // Build the actual facade and renderer with the workspace lock; no fixture lockfile,
     // installed dependency, guessed rlib hash, or fake effect model is needed.
-    let target = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let (target, build) = workspace_dirs();
     assert_success(
         Command::new("cargo")
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
@@ -387,6 +423,7 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
     let compile = |path: &Path, bin: &Path| {
         Command::new("rustc")
             .env("CARGO_MANIFEST_DIR", &base)
+            .env("OUT_DIR", &out)
             .env(
                 hemplate_core::transform::DIR_ENV,
                 out.join("hemplate-transform"),
@@ -404,7 +441,7 @@ fn generated_composition_and_collection_capabilities_execute_against_real_crates
                 debug.join("libhemplate.rlib").display()
             ))
             .arg("-L")
-            .arg(format!("dependency={}", debug.join("deps").display()))
+            .arg(format!("dependency={}", build.join("debug/deps").display()))
             .arg(path)
             .arg("-o")
             .arg(bin)
@@ -420,6 +457,7 @@ use hemx::GeneratedTarget;
 use hemx::advanced::{{Effect, PatchMode, ResourceRef, ScopeKey}};
 // Real derived templates: only the transform written by the build step lowers them.
 #[derive(Hemplate)] struct Parent {{ rows: Vec<String> }}
+#[hemx::form("native_profile")] struct Profile {{ name: String }}
 #[derive(Hemplate)] struct Child;
 #[derive(Hemplate)] struct Grandchild;
 #[derive(Hemplate)] struct Trusted {{ text: String, raw: ::hemx::advanced::SafeHtml }}
@@ -444,8 +482,23 @@ fn assert_lowered(html: &str) {{
     let source = format!(
         r###"{common}
 fn main() {{
+    let profile = <Profile as hemx::FromForm>::from_form_fields(&[("name".into(), "Ada".into())]).unwrap();
+    assert_eq!(profile.name, "Ada");
+    assert_eq!(Profile::FORM.id(), ui::parent::native_profile.id());
+    assert_eq!(ui::parent::outlet.focus(), Effect::Focus {{ target: ResourceRef::unscoped(ui::parent::outlet.__hemx_resource_id()), prevent_scroll: false }});
+    assert_eq!(ui::parent::repeated.focus("row-7"), Effect::Focus {{ target: ResourceRef::scoped(ui::parent::repeated.__hemx_resource_id(), ScopeKey::KeyValue("row-7".into())), prevent_scroll: false }});
+    assert_eq!(ui::parent::static_row.focus(7), Effect::Focus {{ target: ResourceRef::scoped(ui::parent::static_row.__hemx_resource_id(), ScopeKey::KeyValue("7".into())), prevent_scroll: false }});
+    let _ = ui::render::SlotTarget.focus();
+    let _ = ui::render::handles.id();
+    let _ = ui::render::forms.id();
+    let keyed = Parent {{ rows: vec!["dynamic-key".into()] }}.render().unwrap();
+    assert!(keyed.contains(&format!("<li data-hemx-key=\"dynamic-key\" data-hemx-resource=\"{{}}\"></li>", ui::parent::element_row.__hemx_resource_id().id)), "{{keyed}}");
+    assert!(!keyed.contains("h-key="));
+    assert_eq!(ui::parent::element_row.focus("dynamic-key"), Effect::Focus {{ target: ResourceRef::scoped(ui::parent::element_row.__hemx_resource_id(), ScopeKey::KeyValue("dynamic-key".into())), prevent_scroll: false }});
     let page = ui::render(&parent());
     assert_lowered(page.as_str());
+    assert!(page.as_str().contains(&format!("<form data-hemx-resource=\"{{}}\"><input name=\"name\"></form>", ui::parent::native_profile.id().id)));
+    assert!(page.as_str().contains(&format!("<li data-hemx-resource=\"{{}}\" data-hemx-key=\"7\"></li>", ui::parent::static_row.__hemx_resource_id().id)));
     assert!(page.as_str().contains(&format!("data-hemx-resource=\"{{}}\" data-hemx-collection=\"\"", ui::parent::rows.__hemx_resource_id().id)));
     // Plain Hemplate rendering already yields the final markup and action fields.
     let plain = parent().render().unwrap();
@@ -531,4 +584,348 @@ fn main() {{
         );
     }
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn reserved_action_controls_fail_with_template_location() {
+    for name in ["__h", "__b"] {
+        let source = format!(
+            r#"<form data-hemx-handle="save"><input type="hidden" name="{name}" value="1"></form>"#
+        );
+        let error = inspect(&source)
+            .err()
+            .expect("reserved authored control must fail");
+        assert!(
+            error
+                .to_string()
+                .contains("templates/roles.heml: bytes 6..29:"),
+            "{error}"
+        );
+        assert!(error
+            .to_string()
+            .contains(&format!("reserved control `{name}`")));
+    }
+}
+
+#[test]
+fn request_contract_changes_change_the_fingerprint() {
+    let fingerprint = |resources: &Resources| {
+        hemx_core::BuildFingerprint::from_parts(&resources.fingerprint_parts())
+    };
+    let base = inspect(
+        r#"<form data-hemx-handle="save" data-hemx-form="profile"><input name="value"></form>"#,
+    )
+    .unwrap();
+    for control in [
+        r#"<input name="other">"#,
+        r#"<input name="value" required>"#,
+        r#"<input name="value" type="checkbox">"#,
+    ] {
+        let changed = inspect(&format!(
+            r#"<form data-hemx-handle="save" data-hemx-form="profile">{control}</form>"#
+        ))
+        .unwrap();
+        assert_ne!(fingerprint(&base), fingerprint(&changed));
+    }
+    let select =
+        inspect(r#"<form data-hemx-handle="save"><select name="value"></select></form>"#).unwrap();
+    let multiple =
+        inspect(r#"<form data-hemx-handle="save"><select name="value" multiple></select></form>"#)
+            .unwrap();
+    assert_ne!(fingerprint(&select), fingerprint(&multiple));
+    let files = |attrs| {
+        inspect(&format!(
+            r#"<form data-hemx-handle="save" enctype="multipart/form-data"><input type="file" name="upload"{attrs}></form>"#
+        ))
+        .unwrap()
+    };
+    assert_ne!(fingerprint(&files("")), fingerprint(&files(" multiple")));
+
+    // HTML input types are case-insensitive, and so is the contract.
+    let upper = |attrs| {
+        inspect(&format!(
+            r#"<form data-hemx-handle="save" enctype="multipart/form-data"><input type="FILE" name="upload"{attrs}></form>"#
+        ))
+        .unwrap()
+    };
+    assert_eq!(fingerprint(&upper("")), fingerprint(&files("")));
+    assert_ne!(fingerprint(&upper("")), fingerprint(&upper(" multiple")));
+
+    let bindings = |first, second| {
+        inspect(&format!(r#"<form data-hemx-form="one" data-hemx-handle="{first}"></form><form data-hemx-form="two" data-hemx-handle="{second}"></form>"#)).unwrap()
+    };
+    assert_ne!(
+        fingerprint(&bindings("save", "delete")),
+        fingerprint(&bindings("delete", "save"))
+    );
+    let params = |attrs| {
+        inspect(&format!(
+            r#"<button data-hemx-handle="save" {attrs}></button>"#
+        ))
+        .unwrap()
+    };
+    assert_ne!(
+        fingerprint(&params("")),
+        fingerprint(&params(r#"data-hemx-param-id="1""#))
+    );
+    assert_ne!(
+        fingerprint(&params(r#"data-hemx-param-ab="1" data-hemx-param-c="1""#)),
+        fingerprint(&params(r#"data-hemx-param-a="1" data-hemx-param-bc="1""#))
+    );
+    let number = |attrs| {
+        inspect(&format!(
+            r#"<form data-hemx-handle="save"><input name="n" type="number" {attrs}></form>"#
+        ))
+        .unwrap()
+    };
+    for attr in [r#"min="1""#, r#"max="9""#, r#"step="2""#] {
+        assert_ne!(fingerprint(&number("")), fingerprint(&number(attr)));
+    }
+}
+
+#[test]
+fn numeric_id_collisions_name_both_symbols_for_every_resource_kind() {
+    for (kind, first, second) in [
+        ("slot", "r2b6bedfd301e6783", "r95bd33d0c45d9582"),
+        ("handle", "r5d7ed1b9840bdacb", "r97fabe7b94959989"),
+        ("form", "r80a9a5ea7ab68804", "rea2c65972e4876c3"),
+    ] {
+        let first_symbol = format!("collision.heml::{first}");
+        let second_symbol = format!("collision.heml::{second}");
+        assert_eq!(
+            artifact::stable_id(kind, &first_symbol),
+            artifact::stable_id(kind, &second_symbol)
+        );
+        let path = Path::new("templates/collision.heml");
+        let source = format!(
+            r#"<form data-hemx-{kind}="{first}"></form><form data-hemx-{kind}="{second}"></form>"#
+        );
+        let surface = surface_for_heml_source(path, source).unwrap();
+        let error = Resources::default()
+            .add_surface(Path::new("templates"), path, &surface)
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&format!("duplicate generated {kind} ID")));
+        assert!(
+            error.to_string().contains(&first_symbol) && error.to_string().contains(&second_symbol)
+        );
+    }
+}
+
+#[test]
+fn invalid_generated_names_fail_at_the_template() {
+    for (kind, name) in [
+        ("slot", "type"),
+        ("slot", "self"),
+        ("form", "_"),
+        ("handle", "ALL_IDS"),
+        ("slot", "COMPONENT"),
+        ("slot", "render"),
+        ("handle", "gen"),
+    ] {
+        let error = inspect(&format!(r#"<form data-hemx-{kind}="{name}"></form>"#))
+            .err()
+            .expect("invalid name");
+        assert!(
+            error.to_string().contains("templates/roles.heml: bytes "),
+            "{error}"
+        );
+        assert!(error.to_string().contains(name));
+    }
+    for (first, second) in [
+        ("profile", "PROFILE"),
+        ("profile", "PROFILE_FIELDS"),
+        ("profile", "PROFILE_CONTRACT"),
+    ] {
+        let error = inspect(&format!(
+            r#"<form data-hemx-form="{first}"></form><form data-hemx-form="{second}"></form>"#
+        ))
+        .err()
+        .expect("generated form constant collision");
+        assert!(
+            error.to_string().contains("templates/roles.heml: bytes ")
+                && error.to_string().contains("collides"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn template_read_errors_keep_paths_causes_and_kinds_for_all_builder_inputs() {
+    let base = std::env::temp_dir().join(format!("hemx-build-read-errors-{}", std::process::id()));
+    let templates = base.join("templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    let path = templates.join("broken.heml");
+    let surface = surface_for_heml_source(&path, "<div></div>".into()).unwrap();
+    std::fs::write(&path, [0xff]).unwrap();
+    for supplied in [false, true] {
+        for check_format in [false, true] {
+            let mut builder = app()
+                .check_format(check_format)
+                .manifest_dir(&base)
+                .template_dir(&templates)
+                .out_dir(base.join("out"));
+            if supplied {
+                builder = builder.surface(&path, surface.clone());
+            }
+            let error = builder.run().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(&path.display().to_string()));
+            let cause = error.get_ref().unwrap().source().unwrap();
+            assert!(cause.is::<io::Error>());
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+    let error = app()
+        .check_format(false)
+        .manifest_dir(&base)
+        .template_dir(&templates)
+        .out_dir(base.join("out"))
+        .surface(&path, surface)
+        .run()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(&path.display().to_string()));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn supplied_and_discovered_paths_share_a_checkout_independent_identity() {
+    let base = std::env::temp_dir().join(format!("hemx-build-relative-{}", std::process::id()));
+    let mut artifacts = Vec::new();
+    for checkout in ["one", "two"] {
+        let root = base.join(checkout);
+        let templates = root.join("templates");
+        std::fs::create_dir_all(&templates).unwrap();
+        let path = templates.join("page.heml");
+        let source = r#"<div data-hemx-slot="body"></div>"#;
+        std::fs::write(&path, source).unwrap();
+        let surface = surface_for_heml_source(&path, source.into()).unwrap();
+        for supplied in [false, true] {
+            let out = root.join(if supplied { "supplied" } else { "discovered" });
+            let mut builder = app()
+                .check_format(false)
+                .manifest_dir(&root)
+                .template_dir("templates")
+                .out_dir(&out);
+            if supplied {
+                builder = builder.surface(&path, surface.clone());
+            }
+            builder.run().unwrap();
+            artifacts.push((
+                std::fs::read(out.join("hemx.syms")).unwrap(),
+                std::fs::read(out.join("hemx.generated.rs")).unwrap(),
+            ));
+        }
+    }
+    for pair in artifacts.windows(2) {
+        assert_eq!(pair[0], pair[1]);
+    }
+    assert!(!String::from_utf8_lossy(&artifacts[0].0).contains(&base.display().to_string()));
+    assert!(
+        artifact::canonical_symbol(Path::new("templates"), Path::new("outside.heml"), "body")
+            .is_err()
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ambiguous_rust_struct_names_report_both_sources_in_sorted_order() {
+    let base = std::env::temp_dir().join(format!("hemx-build-ambiguous-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("src")).unwrap();
+    for file in ["z.rs", "a.rs"] {
+        std::fs::write(
+            base.join("src").join(file),
+            "struct Profile { name: String }",
+        )
+        .unwrap();
+    }
+    let error = rust_struct_facts_in(&base).unwrap_err().to_string();
+    assert!(error.contains("ambiguous Rust struct `Profile`"));
+    assert!(error.contains(&format!(
+        "{} and {}",
+        base.join("src/a.rs").display(),
+        base.join("src/z.rs").display()
+    )));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn h_key_requires_a_loop_and_is_only_inference_metadata() {
+    for source in [
+        r#"<li data-hemx-slot="row" h-key="7"></li>"#,
+        r#"<template h-key="row.id"><li></li></template>"#,
+    ] {
+        let error = inspect(source)
+            .err()
+            .expect("h-key without h-for must fail");
+        assert!(error.to_string().contains("templates/roles.heml: bytes"));
+        assert!(error
+            .to_string()
+            .contains("h-key requires h-for on the same element"));
+    }
+    for source in [
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li data-hemx-slot="row" +data-hemx-key="row.id"></li></template>"#,
+        r#"<li h-for="row in &self.rows" h-key="row.id" data-hemx-slot="row" +data-hemx-key="row.id"></li>"#,
+    ] {
+        let resources = inspect(source).unwrap();
+        assert_eq!(resources.slots["row"].role, SlotRole::Row);
+        let surface =
+            surface_for_heml_source(Path::new("templates/roles.heml"), source.into()).unwrap();
+        let transform = transform::template_transform(&resources, 1, source, &surface);
+        assert!(transform
+            .edits
+            .iter()
+            .all(|edit| !source[edit.range.clone()].starts_with("h-key")));
+    }
+}
+
+#[test]
+fn keyed_row_slots_require_a_rendered_key_in_the_same_iteration_and_root() {
+    for source in [
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li data-hemx-slot="row"></li></template>"#,
+        r#"<li h-for="row in &self.rows" h-key="row.id" data-hemx-slot="row"></li>"#,
+        r#"<ul data-hemx-key="outer"><template h-for="row in &self.rows" h-key="row.id"><li data-hemx-slot="row"></li></template></ul>"#,
+        r#"<template h-for="row in &self.rows" h-key="row.id" +data-hemx-key="row.id"><li data-hemx-slot="row"></li></template>"#,
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li +data-hemx-key="row.id"></li><li data-hemx-slot="row"></li></template>"#,
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li +data-hemx-key="row.id"><section data-hemx-root><span data-hemx-slot="row"></span></section></li></template>"#,
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li +data-hemx-key="row.id"><section data-hemx-island><span data-hemx-slot="row"></span></section></li></template>"#,
+        r#"<template h-for="outer in &self.rows" h-key="outer.id"><li +data-hemx-key="outer.id"><template h-for="row in &outer.rows" h-key="row.id"><span data-hemx-slot="row"></span></template></li></template>"#,
+    ] {
+        let error = inspect(source)
+            .err()
+            .expect("missing rendered key must fail");
+        let message = error.to_string();
+        assert!(message.contains("templates/roles.heml: bytes"), "{message}");
+        assert!(message.contains("keyed row slot `row`"), "{message}");
+        assert!(message.contains("+data-hemx-key=\"row.id\""), "{message}");
+    }
+    for source in [
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li +data-hemx-key="row.id"><span data-hemx-slot="row"></span></li></template>"#,
+        r#"<template h-for="row in &self.rows" h-key="row.id"><li data-hemx-root +data-hemx-key="row.id"><span data-hemx-slot="row"></span></li></template>"#,
+        r#"<li h-for="row in &self.rows" h-key="row.id" +data-hemx-key="row.id"><span data-hemx-slot="row"></span></li>"#,
+        r#"<template h-for="outer in &self.rows" h-key="outer.id"><li +data-hemx-key="outer.id"><template h-for="row in &outer.rows" h-key="row.id"><span data-hemx-slot="row" +data-hemx-key="row.id"></span></template></li></template>"#,
+    ] {
+        assert!(inspect(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn a_repeated_form_must_keep_one_contract() {
+    let twice = |second: &str| {
+        inspect(&format!(
+            r#"<form data-hemx-form="profile"><input name="name"></form><form data-hemx-form="profile">{second}</form>"#
+        ))
+    };
+    twice(r#"<input name="name">"#).unwrap();
+    for second in [
+        r#"<input name="email">"#,
+        r#"<input name="name" required>"#,
+        "",
+    ] {
+        let error = twice(second).map(|_| ()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("profile"), "{error}");
+    }
 }

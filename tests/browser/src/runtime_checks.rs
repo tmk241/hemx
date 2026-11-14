@@ -92,9 +92,75 @@ pub fn assert_runtime(report: &Value, checked: &mut BTreeSet<String>, origin: &s
         json!({"text": "Request failed (409)", "hidden": false})
     );
 
+    let observed = case(report, checked, "runtime-popstate-foreign");
+    assert_eq!(
+        observed,
+        &json!({"sameDocument": true, "content": "initial", "requests": []})
+    );
+    let observed = case(report, checked, "runtime-popstate-unmarked");
+    assert_eq!(
+        observed,
+        &json!({"requests": ["/page-two", "/frame", "/page-two", "/frame"], "diagnostics": []})
+    );
     let observed = case(report, checked, "runtime-popstate-fallback");
     assert_eq!(
         observed,
-        &json!({"reloaded": true, "path": "/frame", "requests": [format!("{origin}/frame")]})
+        &json!({"reloaded": true, "path": "/frame", "requests": []})
     );
+    let observed = case(report, checked, "runtime-boost");
+    assert_eq!(
+        observed["handled"],
+        json!({"plain": false, "history-only": false})
+    );
+    assert_eq!(observed["historyDelta"], 0);
+    assert_eq!(observed["requests"], json!(["/boosted", "/found?q=x"]));
+    assert_eq!(observed["diagnostics"], json!([]));
+    let observed = case(report, checked, "runtime-boost-self");
+    assert_eq!(
+        observed,
+        &json!({"historyGrew": true, "back": "/self", "requests": ["/self", "/self-found?q=y", "/self"], "diagnostics": []})
+    );
+    let observed = case(report, checked, "runtime-history-only-form");
+    assert_eq!(observed, &json!({"unloading": true, "requests": 0}));
+    let observed = case(report, checked, "runtime-boost-post");
+    assert_eq!(observed, &json!({"unloading": true, "requests": 0}));
+    let observed = case(report, checked, "runtime-nav-unbuilt");
+    assert_eq!(
+        observed,
+        &json!({"unloading": true, "text": "mine", "requests": ["/not-hemx"]})
+    );
+    for slow in ["html", "body", "empty", "unbuilt"] {
+        let observed = case(report, checked, &format!("runtime-nav-supersede-{slow}"));
+        assert_eq!(
+            observed,
+            &json!({"text": "fast", "path": "/fast", "historyDelta": 1, "unloading": false,
+                "slowAborted": true, "diagnostics": []}),
+            "{slow}"
+        );
+    }
+    let observed = case(report, checked, "runtime-popstate-app-state");
+    // The refetch happened (the probe waited for it). Where the engine keeps the
+    // first entry's state, the application's keys survive next to the mark.
+    if observed["keepsFirstEntryState"] == true {
+        assert_eq!(
+            observed["state"],
+            json!({"app": 1, "hemx": true, "root": {"name": ""}})
+        );
+    }
+    assert_eq!(observed["diagnostics"], json!([]));
+    let observed = case(report, checked, "runtime-base-target");
+    assert_eq!(
+        observed,
+        &json!({"handled": {"inherits": false, "self": true}, "requests": ["/y"]})
+    );
+    let observed = case(report, checked, "runtime-pagehide-queue");
+    assert_eq!(observed, &json!({"requests": 1, "diagnostics": []}));
+    let observed = case(report, checked, "runtime-popstate-root");
+    assert_eq!(observed["first"], "first");
+    assert_eq!(
+        observed["state"],
+        json!({"hemx": true, "root": {"id": "second"}})
+    );
+    assert_eq!(observed["requests"], json!(["/second-two", "/frame"]));
+    assert_eq!(observed["diagnostics"], json!([]));
 }
