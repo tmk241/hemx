@@ -10,8 +10,8 @@ use hemx_axum::{
     interactions, runtime_js, runtime_js_hash, runtime_js_path, runtime_js_source,
     DispatchRejection, EffectResponse, Form, FormDecodeError, FromInteractionForm,
     HandlerErrorContext, HandlerFailure, InteractionForm, InteractionFormRejection,
-    InteractionRequest, IntoHandlerFailure, PageMode, PageRequest, PageResponse, HEMX_CONTENT_TYPE,
-    HEMX_FINGERPRINT_HEADER, HEMX_PARTIAL_HEADER, HEMX_RUNTIME_CONTENT_TYPE, HEMX_TITLE_HEADER,
+    InteractionRequest, IntoHandlerFailure, PageMode, PageRequest, PageResponse, CONTENT_TYPE,
+    FINGERPRINT_HEADER, HEMX_RUNTIME_CONTENT_TYPE, PARTIAL_HEADER, TITLE_HEADER,
 };
 use hemx_core::{push, BuildFingerprint, Effect, Handle, IntoEffect, Slot};
 use scraper::{Html, Selector};
@@ -28,7 +28,7 @@ async fn bounded_mutation(_: InteractionRequest) -> StatusCode {
 
 async fn multipart_mutation(request: InteractionRequest) -> StatusCode {
     let form = request.form();
-    assert_eq!(form.handle_id, 7);
+    assert_eq!(form.handle_id(), 7);
     assert_eq!(form.value("title"), Some("report"));
     assert_eq!(form.files().len(), 1);
     let upload = form.file("upload").expect("uploaded file");
@@ -182,10 +182,7 @@ async fn interaction_boundary_extracts_multipart_fields_and_files() {
         .await
         .unwrap();
     assert_eq!(typed_response.status(), StatusCode::OK);
-    assert_eq!(
-        typed_response.headers()[header::CONTENT_TYPE],
-        HEMX_CONTENT_TYPE
-    );
+    assert_eq!(typed_response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
 }
 
 #[tokio::test]
@@ -304,12 +301,12 @@ fn page_mode_detects_only_explicit_partial_header_values() {
     ] {
         let mut headers = HeaderMap::new();
         if let Some(value) = value {
-            headers.insert(HEMX_PARTIAL_HEADER, value.parse().unwrap());
+            headers.insert(PARTIAL_HEADER, value.parse().unwrap());
         }
         assert_eq!(PageMode::from_headers(&headers), PageMode::Full);
     }
     let mut headers = HeaderMap::new();
-    headers.insert(HEMX_PARTIAL_HEADER, "1".parse().unwrap());
+    headers.insert(PARTIAL_HEADER, "1".parse().unwrap());
     assert_eq!(PageMode::from_headers(&headers), PageMode::Partial);
 }
 
@@ -383,9 +380,9 @@ async fn page_response_sends_its_rendered_html_unchanged_with_its_build() {
         "text/html; charset=utf-8"
     );
     // No application call supplies the build: it travels with the rendered Html.
-    assert_eq!(response.headers()[HEMX_FINGERPRINT_HEADER], "42");
-    assert!(!response.headers().contains_key(HEMX_PARTIAL_HEADER));
-    assert!(!response.headers().contains_key(HEMX_TITLE_HEADER));
+    assert_eq!(response.headers()[FINGERPRINT_HEADER], "42");
+    assert!(!response.headers().contains_key(PARTIAL_HEADER));
+    assert!(!response.headers().contains_key(TITLE_HEADER));
     assert_eq!(
         to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
         body.as_bytes()
@@ -402,16 +399,16 @@ fn partial_page_response_sets_partial_and_title_headers() {
         response.headers()[header::CONTENT_TYPE],
         "text/html; charset=utf-8"
     );
-    assert_eq!(response.headers()[HEMX_PARTIAL_HEADER], "1");
-    assert_eq!(response.headers()[HEMX_TITLE_HEADER], "Docs");
+    assert_eq!(response.headers()[PARTIAL_HEADER], "1");
+    assert_eq!(response.headers()[TITLE_HEADER], "Docs");
 }
 
 #[test]
 fn effect_response_is_wire_batch_with_fingerprint_header() {
     let response = EffectResponse::new(push("/docs"), BuildFingerprint(99)).into_response();
 
-    assert_eq!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
-    assert_eq!(response.headers()[HEMX_FINGERPRINT_HEADER], "99");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+    assert_eq!(response.headers()[FINGERPRINT_HEADER], "99");
 }
 
 #[test]
@@ -419,7 +416,7 @@ fn interaction_form_parses_handle_and_fields() {
     let form =
         InteractionForm::parse_urlencoded(b"__h=42&title=Hello+World&tag=a&tag=b%2Fc").unwrap();
 
-    assert_eq!(form.handle_id, 42);
+    assert_eq!(form.handle_id(), 42);
     assert_eq!(form.value("title"), Some("Hello World"));
     assert_eq!(form.values("tag").collect::<Vec<_>>(), ["a", "b/c"]);
 }
@@ -450,7 +447,7 @@ fn interaction_form_requires_numeric_handle() {
 fn interaction_form_preserves_hidden_csrf_fields_for_extractors() {
     let form = InteractionForm::parse_urlencoded(b"__h=42&csrf_token=abc123&title=Hello").unwrap();
 
-    assert_eq!(form.handle_id, 42);
+    assert_eq!(form.handle_id(), 42);
     assert_eq!(form.value("csrf_token"), Some("abc123"));
     assert!(form.fields().iter().any(|(name, _)| name == "csrf_token"));
 }
@@ -520,7 +517,7 @@ fn interaction_form_accessors_preserve_repeated_values_and_decode_diagnostics() 
     let form =
         InteractionForm::parse_urlencoded(b"__h=42&count=7&tag=alpha&tag=beta&empty=").unwrap();
 
-    assert_eq!(form.handle_id, 42);
+    assert_eq!(form.handle_id(), 42);
     assert_eq!(form.value("tag"), Some("alpha"));
     assert_eq!(form.values("tag").collect::<Vec<_>>(), ["alpha", "beta"]);
     assert_eq!(form.parse::<u32>("count"), Some(7));
@@ -785,7 +782,7 @@ async fn assert_failure_effects(rejection: DispatchRejection, effect: Effect) {
     let wire = batch.to_wire().unwrap();
     let response = rejection.into_response();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
     assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), wire);
 }
 
@@ -1052,8 +1049,8 @@ async fn effect_and_dispatch_responses_preserve_status_wire_and_diagnostics() {
     }
     .into_response();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
-    assert_eq!(response.headers()[HEMX_FINGERPRINT_HEADER], "77");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+    assert_eq!(response.headers()[FINGERPRINT_HEADER], "77");
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(hemx_core::EffectBatch::from_wire(&body), Ok(batch.clone()));
 
@@ -1089,7 +1086,7 @@ async fn effect_and_dispatch_responses_preserve_status_wire_and_diagnostics() {
     }
 
     let response = DispatchRejection::HandlerError(HandlerFailure::Effects(batch)).into_response();
-    assert_eq!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
 }
 
 #[tokio::test]

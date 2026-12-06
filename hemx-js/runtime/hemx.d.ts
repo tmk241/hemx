@@ -58,6 +58,16 @@ export interface HemxErrorDetail {
   message: string;
   /** HTTP status when available; null for failures without one. */
   status: number | null;
+  /**
+   * The form, standalone trigger or link whose request, or whose answer,
+   * failed; null when no element asked (a stream, `applyBatch`, a Visit).
+   */
+  source: Element | null;
+}
+
+/** Detail of `hemx:navigated`: the URL the root shows after a partial navigation. */
+export interface HemxNavigatedDetail {
+  url: string;
 }
 
 export interface HemxRuntime {
@@ -74,12 +84,15 @@ export interface HemxRuntime {
 declare global {
   interface ElementEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
+    "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
   }
   interface DocumentEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
+    "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
   }
   interface WindowEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
+    "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
   }
   interface Window {
     hemx: HemxRuntime;

@@ -16,7 +16,7 @@ use std::{
 use tower::ServiceExt;
 
 async fn accept(State(calls): State<Arc<AtomicUsize>>, request: InteractionRequest) -> StatusCode {
-    assert_eq!(request.form().handle_id, 7);
+    assert_eq!(request.form().handle_id(), 7);
     assert_eq!(request.form().file("upload").unwrap().bytes, b"ok");
     calls.fetch_add(1, Ordering::SeqCst);
     StatusCode::NO_CONTENT

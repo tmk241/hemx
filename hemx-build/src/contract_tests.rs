@@ -257,7 +257,7 @@ fn slot_roles_are_explicit_and_conflicts_fail_closed() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "duplicate generated identifier `shared` for `roles.heml::shared` and `other.heml::shared`"
+        "duplicate generated identifier `shared` for `roles.heml::shared` and `other.heml::shared`; resource names must be unique across all templates of one build for each resource kind; rename one"
     );
 
     let ordinary = inspect(r#"<section data-hemx-slot="rows"></section>"#).unwrap();

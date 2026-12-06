@@ -4,7 +4,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use hemx_axum::{
     action, interactions, HandlerErrorContext, HandlerFailure, IntoHandlerFailure, Native,
-    HEMX_CONTENT_TYPE,
+    CONTENT_TYPE,
 };
 use hemx_core::{push, BuildFingerprint, EffectBatch, Handle, Html, Slot};
 use tower::ServiceExt;
@@ -43,7 +43,7 @@ async fn the_requested_representation_selects_effects_or_a_redirect() {
         let response = app().oneshot(post(accept)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{accept}");
         let content_type = &response.headers()[header::CONTENT_TYPE];
-        assert_eq!(content_type, HEMX_CONTENT_TYPE);
+        assert_eq!(content_type, CONTENT_TYPE);
     }
     for accept in [
         "text/html",
@@ -97,7 +97,7 @@ async fn a_failure_with_effects_is_feedback_for_a_document_never_success() {
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(body, "<p>the action could not be completed</p>");
 
-    let response = app.oneshot(post(HEMX_CONTENT_TYPE)).await.unwrap();
+    let response = app.oneshot(post(CONTENT_TYPE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     let batch = EffectBatch::from_wire(&body).unwrap();
@@ -128,7 +128,7 @@ async fn a_declared_failure_response_is_feedback_with_its_status_for_a_document(
     assert_eq!(body, "<p>that name is taken</p>");
 
     // The runtime receives the declared response itself.
-    let response = app.oneshot(post(HEMX_CONTENT_TYPE)).await.unwrap();
+    let response = app.oneshot(post(CONTENT_TYPE)).await.unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(body, "that name is taken");

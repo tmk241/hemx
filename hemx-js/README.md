@@ -61,6 +61,41 @@ and an action reports it.
 connected `data-hemx-root` element and check batches against its build; there
 is no document-wide fallback.
 
+### Places on a page
+
+
+A fragment names a place, not a page. A boosted link whose URL differs from
+the page already shown only by its fragment (`<a href="#m5">` on that page)
+is left to the browser: nothing is fetched, and scrolling, `:target`,
+`hashchange` and the history entry are the browser's own.
+
+A partial navigation to another page with a fragment (`/rooms/7#m5`, from a
+link, a GET form or a `Visit`) fetches the page, makes its history entry, and
+then lets the browser navigate to the fragment as it does after a page load,
+so `:target`, `scroll-margin` and the focus starting point work. The entry
+stays the root's: Back and Forward refetch it like any other.
+
+After every partial navigation and history refetch it applied, the root emits
+a bubbling `hemx:navigated` event whose `detail.url` is the URL now shown, once
+the history entry is in place. Browser code that holds state for a page (a
+fetch it started, a socket subscription) uses it to drop what belonged to the
+page before; an element that survives the morph does not say which page it now
+belongs to.
+
+### Requests belong to their page
+
+
+A partial navigation to another page ends every action request, queued
+request, and debounced or throttled send that was started inside the content
+it replaces, before replacing it. Their answers were made for content that is
+going away, and a morph may keep the asking element for the next page (a poll
+form with the same `id`), so nothing else could tell a late answer from a
+current one. Requests started outside the replaced content, such as a form in
+the surrounding shell, continue, and so does the form that navigates: the next
+send of a search that follows typing continues its navigation. A refetch of the page already shown (Back to
+the same page, row recovery) cancels nothing. The server may still complete a
+cancelled request; only its answer is dropped.
+
 ## Request deadlines
 
 
@@ -152,10 +187,23 @@ root.addEventListener("hemx:error", event => {
 });
 ```
 
-The event's `detail` contains a stable `code`, diagnostic `message`, and HTTP
-`status` when available (`null` otherwise). Do not parse the English diagnostic
-for application decisions. `HemxErrorCode` and `HemxErrorDetail` are exported in
-`hemx.d.ts`; no translation registry or extra markup is needed.
+The event's `detail` contains a stable `code`, diagnostic `message`, HTTP
+`status` when available (`null` otherwise), and `source`. Do not parse the
+English diagnostic for application decisions. `HemxErrorCode` and
+`HemxErrorDetail` are exported in `hemx.d.ts`; no translation registry or extra
+markup is needed.
+
+`detail.source` is the form, standalone trigger or link whose request failed
+or whose answer could not be applied, and `null` for everything no element
+asked for: a stream's batch, `window.hemx.applyBatch`, a `Visit`, a history
+refetch. Code that must react to one submission failing, such as restoring a
+sent line, compares it with its own form instead of guessing from the code:
+
+```js
+root.addEventListener("hemx:error", (event) => {
+  if (event.detail.source === composer && event.detail.code === "HEMX_REQUEST_FAILED") restore();
+});
+```
 
 - `HEMX_REQUEST_FAILED`: HTTP, network, timeout, or response-handling failure.
 - `HEMX_STALE_BUILD`: the response or batch belongs to a different build. Reload
@@ -205,7 +253,37 @@ Removing the attribute or the root also closes the stream.
 canvas. A morph keeps the island with the same name in the same root and never
 touches its attributes or children. It removes an island the new HTML no longer
 contains, and a full navigation replaces it. There is no after-morph hook: the
-server tells an island what changed with an application event.
+browser and the server already say what happened.
+
+**The browser tells an element what a morph did to it.** Make the element a
+custom element and it needs no hook, no `MutationObserver` and no scan of the
+document: `connectedCallback` runs when a batch, a row or a navigation brings
+it in, `disconnectedCallback` when one removes it, and
+`attributeChangedCallback` when the server renders it again with another
+attribute value. An element retained in place is not connected again; one that
+moves with its row is disconnected and connected like any moved element
+(define `connectedMoveCallback` to be told of a native move instead).
+
+```js
+customElements.define("app-toast", class extends HTMLElement {
+  static observedAttributes = ["data-until"];
+  connectedCallback() { this.arm(); }
+  attributeChangedCallback() { this.arm(); }   // put again: a new deadline
+  disconnectedCallback() { clearTimeout(this.timer); }
+  arm() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { this.hidden = true; }, Number(this.dataset.until) - Date.now());
+  }
+});
+```
+
+An element the server keeps rendering (`<app-toast data-until="…">`) is an
+ordinary element, not an island: its attributes are the server's. Mark it
+`data-hemx-island` only when browser code owns its attributes and children
+(`<app-tile data-hemx-island="tile-7"><video></video></app-tile>`); the
+lifecycle callbacks work for both.
+
+**The server tells browser code what changed** with an application event.
 
 ```rust,ignore
 const VIEWPORT: hemx::EventName = hemx::EventName::new("app:viewport");
@@ -265,9 +343,15 @@ does not provide it yet (WebKit bug 281223). There a row is removed and
 inserted again instead: it stays the same node with its control values, but
 would lose focus, a text selection, frame documents, playing media, open
 dialogs and popovers, and fullscreen. A row holding any of those is never
-reinserted; the whole change fails visibly and changes nothing. Morphing may
-still reach the same order by moving the rows around it. A missing
-`moveBefore` is not drift and never refetches.
+reinserted. For a `Rows` declaration and a `RowsDelta` it stays where it is,
+and the rows around it are reinserted instead, which reaches the same order: a
+member list whose focused row moves to the top reorders in Safari too. Only
+when two rows that both hold such state would have to pass each other (two
+playing videos swapping places) the whole change fails visibly and changes
+nothing. A morph that reorders the children of a slot is more conservative: it
+refuses when the node it would move holds such state, so reorder keyed lists
+with collection effects. A missing `moveBefore` is not drift and never
+refetches.
 Collections are server-owned: scripts that reorder their rows make every
 later delta fail.
 
@@ -275,6 +359,86 @@ Live connections resume where they left off: `hemx_axum::Live` sends each
 batch with an SSE `id`, and `EventSource` returns the last one as
 `Last-Event-ID` when it reconnects. A page renders the cursor it shows into its
 `data-hemx-sse` URL (`?after=`) for the first connection.
+
+## Triggers and request policy
+
+A generated action (`data-hemx-handle` on a form, a button, a link or any
+other element) is sent on its native event: `submit` for a form, `click` for
+everything else. These attributes on the form or standalone trigger change
+when and how; all are checked at build time.
+
+| Attribute | Meaning |
+| --- | --- |
+| `data-hemx-on="EVENTS"` | Space-separated events that send instead: `click`, `submit`, `input`, `change`, `keydown`, `drop`. |
+| `data-hemx-debounce="300ms"` | Send once the events have paused for this long. |
+| `data-hemx-throttle="1s"` | Send at most once per interval. |
+| `data-hemx-every="15s"` | Send repeatedly while the element is in its root. |
+| `data-hemx-revealed` | Send once when the element scrolls into view; `data-hemx-revealed-ahead="2"` starts that many viewport heights early. |
+| `data-hemx-confirm="Delete?"` | Ask with the browser's `confirm` first. |
+| `data-hemx-policy` | What a new request does while one is out: `drop` it (default for forms), `queue` behind it, replace it as the `latest` (default for `input` and debounced triggers), or run in `parallel` (default otherwise). |
+| `data-hemx-timeout` | The client deadline; see below. |
+
+While a request is out, its form or trigger has `aria-busy="true"` and the
+class named by `data-hemx-pending-class`; every `[data-hemx-indicator]` of the
+root is shown; `data-hemx-disable-while-pending` disables the form's controls.
+All are restored when the request ends, also through a morph in between.
+
+**A form is one request unit.** A form sent on `submit` goes through the
+browser's submission: constraint validation, `submit` listeners, one
+`FormData`. A form with `data-hemx-on="change"` (or `input`) is sent on that
+event with its current successful controls and *without* validation or a
+`submit` event, as `form.submit()` would; this is how a radio group or a file
+input saves on choice without a button:
+
+```html
+<form method="post" action="/notify" data-hemx-form="bell" data-hemx-handle="set_bell"
+      data-hemx-on="change submit">
+  <label><input type="radio" name="level" value="all"> All</label>
+  <label><input type="radio" name="level" value="none"> None</label>
+  <noscript><button>Save</button></noscript>
+</form>
+```
+
+List `submit` as well to keep the form's native submission enhanced. Call
+`form.requestSubmit()` from your own listener instead when the choice must
+pass validation first.
+
+A control *inside* a form that carries its own `data-hemx-handle` (live
+validation on `input`, say) sends that form's controls to the form's `action`
+under its own handle, and shares the form's policy, deadline and pending
+state: its request queues behind, or is dropped by, the form's own. An
+interaction that must not wait for the form, or needs data the form does not
+hold (a caret position), is a separate form, or browser code that fetches and
+passes the answer to `window.hemx.applyBatch`.
+
+## Controls and what a response may change
+
+
+A morph leaves a control's live value, checkedness or selection alone while
+the server's default for it is unchanged: that is an unsent edit. When the
+default changes, the server's state wins, with one exception that makes
+requests sent while typing safe. If the response renders exactly the state its
+own request submitted, it brings nothing new for that control, and whatever
+was entered since is newer:
+
+```html
+<form action="/search" data-hemx-boost data-hemx-history="replace"
+      data-hemx-on="input submit" data-hemx-debounce="250ms">
+  <input name="q" value="{+ self.query +}">
+</form>
+```
+
+Typing `ab`, pausing, and typing `c` while the page for `?q=ab` is on its way
+keeps `abc` and the caret; the default becomes `ab`, and the next request
+sends `abc`. A response that renders something else than was sent (a
+normalised or rejected value) is the server's word and replaces the field.
+This holds for text inputs, textareas, checkboxes, radio groups and selects,
+and for HTML and effect answers alike.
+
+`clear_field` empties a control's live state and keeps its default; it raises
+no `input` or `change` event (which would start input-triggered actions). To
+fill a field from the server, render it: put the field's slot with the value
+as its default, and with none to empty it again.
 
 ## Browser support
 

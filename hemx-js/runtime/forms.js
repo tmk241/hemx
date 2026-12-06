@@ -2,7 +2,9 @@
 // Hemx decides after every other submit listener has run and then takes the
 // submission over by canceling that submit event. It never starts, cancels or
 // intercepts a navigation, so browsers and automation see an ordinary submit.
-function createForms(dom, ownerOf, accepts, admit) {
+// `snapshot(form)` records what the controls hold; it runs just before the
+// one serialization, so `formdata` listeners cannot make the two disagree.
+function createForms(dom, ownerOf, accepts, admit, snapshot) {
   const nativeForm = (form, name) =>
     Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get.call(form);
   const isSubmitter = (node) =>
@@ -77,9 +79,10 @@ function createForms(dom, ownerOf, accepts, admit) {
     if (action.origin !== location.origin || !["http:", "https:"].includes(action.protocol)) return;
     // Serialize exactly once, including formdata hooks and image coordinates.
     // If that throws, the native submission proceeds untouched.
+    const sent = snapshot(form);
     const data = source === form ? new FormData(form) : new FormData(form, source);
     event.preventDefault();
-    admit(form, source, { form, data, submission: { ...options, action: action.href } });
+    admit(form, source, { form, data, sent, submission: { ...options, action: action.href } });
   }
 
   return { bind, submission, isSubmitter };

@@ -383,9 +383,9 @@
     }
 
     // Moving row a to the end, natively or (without moveBefore, as in Safari)
-    // by reinsertion, which is allowed only when row a holds no browser state
-    // that reinsertion would lose. Both the delta path and the
-    // morph path decide the same way.
+    // by reinsertion. A row holding browser state that reinsertion would lose
+    // stays put while the rows around it move; when one of those holds state
+    // too (`blocked`), nothing changes. Rows, deltas and morphs decide alike.
     const rowA = {
       plain: '<li id="a" data-hemx-key="a"><input value="server"></li>',
       focused: '<li id="a" data-hemx-key="a"><input value="server"></li>',
@@ -394,7 +394,8 @@
       selectednode: '<li id="a" data-hemx-key="a">Selected node</li>',
     };
     const rest = '<li id="b" data-hemx-key="b">B</li><li id="c" data-hemx-key="c">C</li>';
-    for (const [name, wire, state, unavailable] of [
+    const restWithMedia = '<li id="b" data-hemx-key="b"><video></video></li><li id="c" data-hemx-key="c">C</li>';
+    for (const [name, wire, state, unavailable, blocked] of [
       ["delta-move-native", "delta-move-last", "plain", false],
       ["delta-move-reinserted", "delta-move-last", "plain", true],
       ["delta-move-focused", "delta-move-last", "focused", true],
@@ -402,11 +403,14 @@
       ["delta-move-media", "delta-move-last", "media", true],
       // Range.selectNode covers the row with both ends in its parent.
       ["delta-move-selectednode", "delta-move-last", "selectednode", true],
+      ["rows-move-focused", "rows-move-last", "focused", true],
+      ["delta-move-blocked", "delta-move-last", "focused", true, true],
+      ["rows-move-blocked", "rows-move-last", "focused", true, true],
       ["morph-move-reinserted", "patch-rows-bca", "plain", true],
       ["morph-move-focused", "patch-rows-bca", "focused", true],
       ["morph-move-stateful", "patch-rows-ba", "focused", true],
     ]) {
-      const others = wire === "patch-rows-ba" ? '<li id="b" data-hemx-key="b"><video></video></li>' : rest;
+      const others = wire === "patch-rows-ba" ? '<li id="b" data-hemx-key="b"><video></video></li>' : blocked ? restWithMedia : rest;
       await observe(name, root(`<ul data-hemx-resource="1" data-hemx-collection="">${rowA[state]}${others}</ul>`), (w, d) => {
         const list = d.querySelector("ul");
         const first = list.firstElementChild;
@@ -423,10 +427,14 @@
         const observer = new w.MutationObserver(() => {});
         observer.observe(list, { childList: true, subtree: true, attributes: true, characterData: true });
         const accepted = apply(w, d, wire);
-        const mutations = observer.takeRecords().length;
+        const records = observer.takeRecords();
+        const mutations = records.length;
         observer.disconnect();
         return {
           accepted, mutations, diagnostics: w.observed.diagnostics.length,
+          // Whether row a itself left its place, and whether a selection survived.
+          rowMoved: records.some(record => Array.from(record.removedNodes).includes(first)),
+          selected: !w.getSelection().isCollapsed,
           ids: Array.from(list.children, node => node.id),
           same: list.lastElementChild === first,
           value: input ? input.value : null,
@@ -810,6 +818,7 @@
     await observeLifecycleCases(helpers);
     await observeStreamCases(helpers);
     await observeReviewCases(helpers);
+    await observePageCases(helpers);
   } catch (error) {
     results.fatal = String(error);
   } finally {

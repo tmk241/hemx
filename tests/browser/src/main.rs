@@ -5,6 +5,7 @@ mod ledger;
 mod lifecycle_checks;
 mod native_form_checks;
 mod native_forms;
+mod page_checks;
 mod review_checks;
 mod runtime_checks;
 mod stream_checks;
@@ -100,6 +101,9 @@ async fn main() -> Result<(), Error> {
         }))
         .route("/review-probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../review-probe.js"))
+        }))
+        .route("/pages-probe.js", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../pages-probe.js"))
         }))
         .route("/review/{name}", get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
             let Some(batches) = hemx_browser_test::review_cases::sequence(&name) else { return Err(StatusCode::NOT_FOUND); };

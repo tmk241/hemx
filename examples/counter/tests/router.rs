@@ -141,7 +141,7 @@ async fn enhanced_and_native_submissions_mutate_the_same_counter() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/hemx");
     assert_eq!(
-        response.headers()[hemx_axum::HEMX_FINGERPRINT_HEADER],
+        response.headers()[hemx_axum::FINGERPRINT_HEADER],
         heml::BUILD_FINGERPRINT.0.to_string()
     );
     let batch = EffectBatch::from_wire(&bytes(response).await).unwrap();
@@ -276,7 +276,7 @@ async fn invalid_stale_and_cross_site_forms_never_mutate_either_representation()
             );
             if status == StatusCode::CONFLICT {
                 assert_eq!(
-                    response.headers()[hemx_axum::HEMX_FINGERPRINT_HEADER],
+                    response.headers()[hemx_axum::FINGERPRINT_HEADER],
                     heml::BUILD_FINGERPRINT.0.to_string()
                 );
             }
@@ -292,13 +292,13 @@ async fn a_resent_enhanced_submission_adds_its_amount_once() {
     let resend = || {
         let mut request = submit(form_body(&document, "4"), true, "same-origin");
         request.headers_mut().insert(
-            hemx_axum::HEMX_TOKEN_HEADER,
+            hemx_axum::TOKEN_HEADER,
             "5f0c2a9e7b1d4c3a8e6f0b2d4a6c8e0f".parse().unwrap(),
         );
         request
     };
     let first = app.clone().oneshot(resend()).await.unwrap();
-    assert_eq!(first.headers()[hemx_axum::HEMX_LEDGER_HEADER], "1");
+    assert_eq!(first.headers()[hemx_axum::LEDGER_HEADER], "1");
     let first = bytes(first).await;
     let again = bytes(app.clone().oneshot(resend()).await.unwrap()).await;
     assert_eq!(again, first);

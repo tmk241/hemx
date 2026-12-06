@@ -17,11 +17,6 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-/// Request header carrying an enhanced submission's token.
-pub const HEMX_TOKEN_HEADER: &str = "x-hemx-token";
-/// Response header declaring that this action deduplicates tokens.
-pub const HEMX_LEDGER_HEADER: &str = "x-hemx-ledger";
-
 /// One enhanced submission's token: 16 to 64 ASCII letters, digits, `-` or `_`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct Token(String);

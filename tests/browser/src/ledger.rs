@@ -111,7 +111,7 @@ async fn forward(
         progress.tokens.push(
             request
                 .headers()
-                .get(hemx_axum::HEMX_TOKEN_HEADER)
+                .get(hemx_axum::TOKEN_HEADER)
                 .and_then(|token| token.to_str().ok())
                 .map(ToOwned::to_owned),
         );

@@ -114,75 +114,68 @@ browser runtime; the template includes it through the typed `RuntimeScript`.
 
 Every Hemx package (`hemx`, `hemx-core`, `hemx-derive`, `hemx-build`, `hemx-js`,
 `hemx-axum`, `hemx-test`) is released under one version and pins the others
-exactly, so generated code, browser runtime and adapter always agree. Hemx 0.8
+exactly, so generated code, browser runtime and adapter always agree. Hemx 0.9
 uses Hemplate 0.6. There is no compatibility across releases: update all of
 them, rebuild templates, server and runtime together.
 
 ```toml
 [dependencies]
 hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
-hemx = "0.8.0"
-hemx-axum = "0.8.0"
+hemx = "0.9.0"
+hemx-axum = "0.9.0"
 
 [build-dependencies]
-hemx-build = "0.8.0"
+hemx-build = "0.9.0"
 ```
 
-## Changes in 0.8
+## Changes in 0.9
 
-Since 0.6.1 (0.7.0 of `hemx-test`):
+Since 0.8.0:
 
-- **Templates.** A control named `__h` or `__b` inside a handled form, an
-  `h-key` outside an `h-for` element, `+data-hemx-root`, resource names that
-  are Rust keywords or collide with generated items, and two resources whose
-  generated IDs collide now fail the build at the template. A slot inside a
-  keyed `h-for` must render its key (`+data-hemx-key="row.id"`) on itself or
-  an ancestor in the same iteration. A `<form data-hemx-form>` without a
-  handle now gets its resource marker.
-- **Fingerprints** cover each form control's kind and multiplicity and each
-  handle's form binding, so changing them reports open pages as stale.
-- **Roots** carry `data-hemx-build` from rendering; `PageResponse` no longer
-  rewrites HTML.
-- **Handler failures** that carry effects stay failures: `dispatch` returns
-  `Err(DispatchRejection::HandlerError(HandlerFailure::Effects(..)))`, whose
-  response is still those effects, and a native submission gets the feedback
-  page (422, or a declared failure response's status) instead of a success
-  redirect.
-- **Visit URLs** must be a path on this origin or an absolute HTTP(S) URL
-  (`hemx_core::is_visit_url`); encoding and decoding reject anything else.
-- **SSE folding** splits a run at the wire budget instead of leaving an
-  oversized run unfolded.
-- **Native redirects** follow the last `Visit` a successful handler returns,
-  such as `push(format!("/items/{id}"))`.
-- **Negotiation** honors quality values: `application/hemx;q=0`, or a lower
-  quality than `text/html`, selects the document answer.
-- **Generated slots** offer `.focus()` (keyed rows `.focus(key)`).
-- **Browser runtime.** `Visit` partially navigates only within this origin;
-  other HTTP(S) URLs navigate natively and other schemes are refused. A built
-  root applies only responses that name its build: a page without one is
-  opened natively, an action answer without one is reported, never resent.
-  A newer navigation of a root cancels an older one. Back/forward
-  refetches into the root that made the history entry. `window.hemx.applyHtml`
-  and `applyBatch` require a connected root element.
-- **Cross-site check.** Without `Sec-Fetch-Site`, a request whose `Origin`
-  does not name the requested host is rejected (403); proxies must forward
-  `Host`.
-- **SSE** folds at most one run ahead of a slow client, and an unreadable
-  `Last-Event-ID` starts from a snapshot.
-- **Removed, without replacement shims:** `navigate` (use `push`), `redirect`
-  (use `replace`), `hemx_axum::handlers` (use `interactions`), the `Registry`
-  and `InteractionHandlers` aliases, `runtime_js_route_path` and
-  `runtime_js_script_src` (use `runtime_js_path`), the raw-ID
-  `HandlerRegistry::register*` methods (use `on*` with generated handles),
-  `TestProcess::start` (use `TestProcess::builder`), `data-hemx-interval`
-  (use `data-hemx-every`), the `data-slot` spelling (use `data-hemx-slot`),
-  `x-hemx-partial: true` (the header is `1`), `data-hemx-nav` (use
-  `data-hemx-boost` on the link itself), and `hemx_test::axum::RouterTestError::Router`,
-  which an Axum router can never produce. Boost now also applies to the marked
-  link or GET form itself; `data-hemx-history` no longer enhances a GET form on
-  its own, and boost never enhances a POST form. `SafeHtml` and `Effect` no longer
-  implement `Deserialize`. Hemx and Hemplate crates must come from the same
-  release; there is no compatibility across releases.
+- **Other transports.** `hemx::interaction` (`hemx_core::interaction`) holds
+  the interaction protocol without any transport or `std`: `Submission` (the
+  reserved `__h`/`__b` fields, `require_build`, typed `decode`),
+  `accepts_effects`, the cross-site rule `admits`, `native_location`, and the
+  header, field and media-type names. A Worker or service-worker adapter wraps
+  it in a few lines; `hemx-axum` uses the same functions. `RuntimeScript`, the
+  typed `<script src>` value, moved to `hemx-js` (still re-exported by
+  `hemx-axum`).
+- **Places.** A boosted link to a place on the page already shown
+  (`href="#m5"`) is the browser's own fragment navigation. A partial navigation
+  to another page with a fragment ends in the browser's fragment navigation, so
+  it scrolls and `:target` matches.
+- **`hemx:navigated`.** A root emits it, with `detail.url`, after every
+  partial navigation and history refetch it applied.
+- **Requests belong to their page.** A partial navigation to another page
+  cancels the requests, queued requests and debounced sends started inside the
+  content it replaces; a late answer never lands on the next page.
+- **`hemx:error` names its source.** `detail.source` is the form, trigger or
+  link whose request or answer failed, `null` for streams and `applyBatch`.
+- **Typing while a request is out.** A response that renders exactly what its
+  own request submitted no longer takes back what was entered since; a GET
+  form sent on `input` can follow typing.
+- **Rows without `moveBefore` (Safari).** For `Rows` and `RowsDelta`, a row
+  holding focus, a selection, media or an open dialog stays in place and the
+  rows around it move; only two such rows that must pass each other fail the
+  change. A morph that reorders a slot's children still refuses to move such
+  a node.
+- **Repeated resources.** A form or slot rendered more than once in one scope
+  no longer fails a morph of the slot or row around it, including boosted
+  navigation. Addressing it stays ambiguous: by an effect, or as the outermost
+  resource of a page update.
+- **Renamed, without aliases:** the `hemx_axum::HEMX_*` protocol constants are
+  `PARTIAL_HEADER`, `FINGERPRINT_HEADER`, `TITLE_HEADER`, `TOKEN_HEADER`,
+  `LEDGER_HEADER`, `CONTENT_TYPE`, `HANDLE_FIELD`, `BUILD_FIELD`, `SSE_EVENT`
+  and `SSE_END_EVENT` (defined in `hemx::interaction`, re-exported by
+  `hemx-axum`; `HEMX_RUNTIME_CONTENT_TYPE` keeps its name).
+  `InteractionForm::handle_id` is a method, and `InteractionForm::submission()`
+  gives the protocol view.
+- **Documented:** triggers and request policy (`data-hemx-on`, debounce,
+  polling, pending state), forms that save on `change`, custom elements as the
+  lifecycle of browser-owned elements, and components shared between crates.
+
+Hemx and Hemplate crates must come from the same release; there is no
+compatibility across releases.
 
 ## Design boundary
 

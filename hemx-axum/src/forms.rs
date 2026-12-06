@@ -1,4 +1,5 @@
 use super::*;
+use hemx_core::interaction::{admits, RequestSite, Submission, SubmissionError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InteractionFile {
@@ -10,8 +11,7 @@ pub struct InteractionFile {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InteractionForm {
-    pub handle_id: u32,
-    fields: Vec<(String, String)>,
+    submission: Submission,
     files: Vec<InteractionFile>,
 }
 
@@ -104,33 +104,34 @@ impl FormDecodeError {
 
 impl InteractionForm {
     pub fn new(handle_id: u32, fields: impl IntoIterator<Item = (String, String)>) -> Self {
-        Self {
-            handle_id,
-            fields: fields.into_iter().collect(),
-            files: Vec::new(),
-        }
+        Self::from(Submission::for_handle_id(handle_id, fields))
     }
 
     pub fn for_handle<I>(
         handle: Handle<I>,
         fields: impl IntoIterator<Item = (String, String)>,
     ) -> Self {
-        Self::new(handle.id().id, fields)
+        Self::from(Submission::for_handle(handle, fields))
+    }
+
+    /// The protocol view of this form: its handle, build and text fields.
+    pub fn submission(&self) -> &Submission {
+        &self.submission
+    }
+
+    /// The generated handle ID this form was submitted for.
+    pub fn handle_id(&self) -> u32 {
+        self.submission.handle_id()
     }
 
     /// The build fingerprint submitted with this form, if present and well formed.
     pub fn build_fingerprint(&self) -> Option<BuildFingerprint> {
-        self.value(HEMX_BUILD_FIELD)?
-            .parse()
-            .ok()
-            .map(BuildFingerprint)
+        self.submission.build()
     }
 
     /// Set the submitted build fingerprint, as a generated form would render it.
     pub fn with_build(mut self, fingerprint: BuildFingerprint) -> Self {
-        self.fields.retain(|(name, _)| name != HEMX_BUILD_FIELD);
-        self.fields
-            .push((HEMX_BUILD_FIELD.to_owned(), fingerprint.0.to_string()));
+        self.submission = self.submission.with_build(fingerprint);
         self
     }
 
@@ -139,15 +140,15 @@ impl InteractionForm {
     /// Registry dispatch calls this before any handler. Applications that read
     /// the form directly must call it themselves; skipping it bypasses the guard.
     pub fn require_build(&self, current: BuildFingerprint) -> Result<(), DispatchRejection> {
-        if self.build_fingerprint() == Some(current) {
-            Ok(())
-        } else {
-            Err(DispatchRejection::StaleBuild { expected: current })
-        }
+        self.submission
+            .require_build(current)
+            .map_err(|stale| DispatchRejection::StaleBuild {
+                expected: stale.expected,
+            })
     }
 
     pub fn parse_urlencoded(body: &[u8]) -> Result<Self, InteractionFormRejection> {
-        Self::from_parts(parse_urlencoded_pairs(body)?, Vec::new())
+        Ok(Self::from(Submission::parse_urlencoded(body)?))
     }
 
     /// Parse an already-extracted body with its host whole-body limit.
@@ -204,33 +205,14 @@ impl InteractionForm {
             }
         }
 
-        Self::from_parts(fields, files)
-    }
-
-    fn from_parts(
-        fields: Vec<(String, String)>,
-        files: Vec<InteractionFile>,
-    ) -> Result<Self, InteractionFormRejection> {
-        let Some(handle) = fields
-            .iter()
-            .find_map(|(name, value)| (name == HEMX_HANDLE_FIELD).then_some(value))
-        else {
-            return Err(InteractionFormRejection::MissingHandle);
-        };
-        let handle_id = handle
-            .parse::<u32>()
-            .map_err(|_| InteractionFormRejection::InvalidHandle)?;
         Ok(Self {
-            handle_id,
-            fields,
+            submission: Submission::from_fields(fields)?,
             files,
         })
     }
 
     pub fn value(&self, name: &str) -> Option<&str> {
-        self.fields
-            .iter()
-            .find_map(|(field, value)| (field == name).then_some(value.as_str()))
+        self.submission.value(name)
     }
 
     pub fn parse<T>(&self, name: &str) -> Option<T>
@@ -241,13 +223,11 @@ impl InteractionForm {
     }
 
     pub fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.fields
-            .iter()
-            .filter_map(move |(field, value)| (field == name).then_some(value.as_str()))
+        self.submission.values(name)
     }
 
     pub fn fields(&self) -> &[(String, String)] {
-        &self.fields
+        self.submission.fields()
     }
 
     pub fn files(&self) -> &[InteractionFile] {
@@ -340,35 +320,45 @@ where
 /// A request with neither header does not come from a browser page (a script
 /// or server-side client), which this check is not about.
 fn check_fetch_site(request: &Request<Body>) -> Result<(), InteractionFormRejection> {
-    let header = |name: &str| {
-        request
+    // An `Origin` that is not text names no host: it stays in the list, empty,
+    // so the rule refuses it.
+    let origins: Vec<&str> = request
+        .headers()
+        .get_all(header::ORIGIN)
+        .iter()
+        .map(|value| value.to_str().unwrap_or_default())
+        .collect();
+    let host = request_host(request);
+    let site = RequestSite {
+        sec_fetch_site: request
             .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+            .get("sec-fetch-site")
+            .and_then(|value| value.to_str().ok()),
+        origins: &origins,
+        host: host.as_deref(),
     };
-    match header("sec-fetch-site") {
-        Some("cross-site") => Err(InteractionFormRejection::CrossSite),
-        Some("same-site") if request.extensions().get::<AllowSameSite>().is_none() => {
-            Err(InteractionFormRejection::CrossSite)
+    if admits(&site, request.extensions().get::<AllowSameSite>().is_some()) {
+        Ok(())
+    } else {
+        Err(InteractionFormRejection::CrossSite)
+    }
+}
+
+impl From<Submission> for InteractionForm {
+    fn from(submission: Submission) -> Self {
+        Self {
+            submission,
+            files: Vec::new(),
         }
-        Some(_) => Ok(()),
-        None => {
-            let mut origins = request.headers().get_all(header::ORIGIN).iter();
-            let Some(origin) = origins.next() else {
-                return Ok(());
-            };
-            let single = origins.next().is_none();
-            let same = single
-                && origin
-                    .to_str()
-                    .ok()
-                    .zip(request_host(request))
-                    .is_some_and(|(origin, host)| same_authority(origin, &host));
-            if same {
-                Ok(())
-            } else {
-                Err(InteractionFormRejection::CrossSite)
-            }
+    }
+}
+
+impl From<SubmissionError> for InteractionFormRejection {
+    fn from(error: SubmissionError) -> Self {
+        match error {
+            SubmissionError::InvalidBody => Self::InvalidBody,
+            SubmissionError::MissingHandle => Self::MissingHandle,
+            SubmissionError::InvalidHandle => Self::InvalidHandle,
         }
     }
 }
@@ -387,55 +377,6 @@ fn request_host(request: &Request<Body>) -> Option<String> {
                 .map(|authority| authority.as_str())
         })
         .map(str::to_owned)
-}
-
-/// Whether a serialized `Origin` (`scheme://host[:port]`) names `authority`:
-/// the same host, ASCII case-insensitively, and the same port, where an omitted
-/// port is the default of the origin's scheme. `null` and other schemes never do.
-fn same_authority(origin: &str, authority: &str) -> bool {
-    let Some((scheme, origin_authority)) = origin.split_once("://") else {
-        return false;
-    };
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
-        443
-    } else if scheme.eq_ignore_ascii_case("http") {
-        80
-    } else {
-        return false;
-    };
-    match (
-        host_and_port(origin_authority, default_port),
-        host_and_port(authority, default_port),
-    ) {
-        (Some(origin), Some(requested)) => origin == requested,
-        _ => false,
-    }
-}
-
-/// An authority split into its lowercased host (IPv6 kept in brackets) and
-/// port; `None` when it is not a plain `host[:port]`.
-fn host_and_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
-    if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
-        return None;
-    }
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(bracketed) => {
-            let (address, rest) = bracketed.split_once(']')?;
-            (format!("[{address}]"), rest)
-        }
-        None => match authority.split_once(':') {
-            Some((host, _)) => (host.to_owned(), &authority[host.len()..]),
-            None => (authority.to_owned(), ""),
-        },
-    };
-    let port = match port.strip_prefix(':') {
-        None if port.is_empty() => default_port,
-        Some(digits) if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) => {
-            digits.parse().ok()?
-        }
-        _ => return None,
-    };
-    (!host.is_empty() && host != "[]").then(|| (host.to_ascii_lowercase(), port))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -476,57 +417,6 @@ fn extractor_rejection(rejection: impl IntoResponse) -> InteractionFormRejection
         InteractionFormRejection::BodyTooLarge
     } else {
         InteractionFormRejection::InvalidBody
-    }
-}
-
-pub(super) fn parse_urlencoded_pairs(
-    body: &[u8],
-) -> Result<Vec<(String, String)>, InteractionFormRejection> {
-    if body.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    body.split(|byte| *byte == b'&')
-        .map(|pair| {
-            let equals = pair.iter().position(|byte| *byte == b'=');
-            let (name, value) = match equals {
-                Some(index) => (&pair[..index], &pair[index + 1..]),
-                None => (pair, &[][..]),
-            };
-            Ok((percent_decode(name)?, percent_decode(value)?))
-        })
-        .collect()
-}
-
-pub(super) fn percent_decode(input: &[u8]) -> Result<String, InteractionFormRejection> {
-    let mut out = Vec::with_capacity(input.len());
-    let mut bytes = input.iter().copied();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b'+' => out.push(b' '),
-            b'%' => {
-                let high = bytes
-                    .next()
-                    .and_then(hex)
-                    .ok_or(InteractionFormRejection::InvalidBody)?;
-                let low = bytes
-                    .next()
-                    .and_then(hex)
-                    .ok_or(InteractionFormRejection::InvalidBody)?;
-                out.push(high * 16 + low);
-            }
-            byte => out.push(byte),
-        }
-    }
-    String::from_utf8(out).map_err(|_| InteractionFormRejection::InvalidBody)
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
     }
 }
 

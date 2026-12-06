@@ -8,7 +8,7 @@ use axum::response::Response;
 use axum::Router;
 use hemx_axum::{
     action, action_with_ledger, interactions, Claim, Ledger, LedgerLimits, MemoryLedger, Native,
-    Recorded, Token, HEMX_LEDGER_HEADER, HEMX_TOKEN_HEADER,
+    Recorded, Token, LEDGER_HEADER, TOKEN_HEADER,
 };
 use hemx_core::{BuildFingerprint, Handle, Html};
 use tokio::sync::Notify;
@@ -68,7 +68,7 @@ fn post(handle: u32, token: Option<&str>, enhanced: bool) -> Request<Body> {
             },
         );
     if let Some(token) = token {
-        request = request.header(HEMX_TOKEN_HEADER, token);
+        request = request.header(TOKEN_HEADER, token);
     }
     request
         .body(Body::from(format!("__h={handle}&__b=9")))
@@ -79,7 +79,7 @@ async fn parts(response: Response) -> (StatusCode, Option<String>, Vec<u8>) {
     let status = response.status();
     let ledger = response
         .headers()
-        .get(HEMX_LEDGER_HEADER)
+        .get(LEDGER_HEADER)
         .map(|value| value.to_str().unwrap().to_owned());
     let body = to_bytes(response.into_body(), 1 << 20)
         .await
@@ -220,7 +220,7 @@ async fn stale_builds_are_rejected_before_claiming_or_replaying_tokens() {
             });
             let response = app.oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::CONFLICT);
-            assert_eq!(response.headers()[hemx_axum::HEMX_FINGERPRINT_HEADER], "9");
+            assert_eq!(response.headers()[hemx_axum::FINGERPRINT_HEADER], "9");
             assert_eq!(runs.load(Ordering::SeqCst), 0);
             let expected = if completed {
                 Claim::Done(recorded("first response"))

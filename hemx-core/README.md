@@ -37,6 +37,49 @@ its output; decoding preflights the complete input before allocating owned
 effects. `encoded_len()` only computes the exact size; it does not validate.
 Errors identify the failed contract without including field contents.
 
+## Other transports
+
+
+`hemx_core::interaction` (`hemx::interaction` through the facade) is the
+interaction protocol without any transport: the reserved fields, the build
+check, `Accept` negotiation, the cross-site rule and the native redirect. It
+needs neither `std` nor `Send` futures, so an adapter for a Worker or a service
+worker only moves bytes; `hemx-axum` is such an adapter for Axum. One
+submission is answered in five steps:
+
+```rust,ignore
+use hemx::interaction::{self, RequestSite, Submission};
+
+// 1. Refuse requests the browser marks as coming from another site (403).
+if !interaction::admits(&RequestSite { sec_fetch_site, origins: &origins, host }, false) {
+    return forbidden();
+}
+// 2. Read the form fields; files stay with the adapter (400 on error).
+let submission = Submission::from_fields(fields)?;
+// 3. Refuse a form another build rendered: 409 naming the current build.
+if let Err(stale) = submission.require_build(heml::BUILD_FINGERPRINT) {
+    return conflict(interaction::FINGERPRINT_HEADER, stale.expected.0);
+}
+// 4. Run the handler the submission names, with typed input.
+let effects = if submission.is(heml::page::handles::add) {
+    add(submission.decode::<NewTodo>()?)
+} else {
+    return not_found();
+};
+let batch = effects.into_batch(heml::BUILD_FINGERPRINT);
+// 5. Effects for the runtime, or a redirect for a plain form.
+if interaction::accepts_effects([accept]) {
+    respond(200, interaction::CONTENT_TYPE, interaction::FINGERPRINT_HEADER, batch.to_wire()?)
+} else {
+    see_other(interaction::native_location(&batch, "/")?)
+}
+```
+
+Pages carry `FINGERPRINT_HEADER` with their `Html::build()` too; a partial page
+(request header `PARTIAL_HEADER: 1`) may add `TITLE_HEADER`. The runtime script
+is served from `hemx_js::RUNTIME_JS_PATH` with `hemx_js::RUNTIME_JS`, and
+`hemx_js::RuntimeScript` is its typed `<script src>` value.
+
 ## Folding
 
 

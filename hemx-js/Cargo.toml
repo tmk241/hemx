@@ -13,6 +13,9 @@ categories = ["web-programming"]
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+hemplate-runtime = { version = "0.6.0", default-features = false }
+
 [build-dependencies]
 sha2 = "0.10"
 

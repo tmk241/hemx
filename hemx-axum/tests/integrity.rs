@@ -11,7 +11,7 @@ use axum::routing::post;
 use axum::{Extension, Router};
 use hemx_axum::{
     interactions, AllowSameSite, DispatchRejection, EffectResponse, InteractionForm,
-    InteractionRequest, MultipartLimits, HEMX_FINGERPRINT_HEADER,
+    InteractionRequest, MultipartLimits, FINGERPRINT_HEADER,
 };
 use hemx_core::{BuildFingerprint, Handle, Slot};
 use tower::ServiceExt;
@@ -71,7 +71,7 @@ async fn missing_or_different_build_is_rejected_before_the_handler() {
         assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
 
         // The current build travels back so the browser can tell this is a stale page.
-        let build = &response.headers()[HEMX_FINGERPRINT_HEADER];
+        let build = &response.headers()[FINGERPRINT_HEADER];
         assert_eq!(build, "77", "{body}");
         assert!(text(response).await.contains("reload"), "{body}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{body}");

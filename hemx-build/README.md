@@ -124,6 +124,16 @@ Generated action forms also carry the page's build fingerprint as a hidden `__b`
 field. `data-hemx-ws` is rejected: Hemx streams server updates with
 `data-hemx-sse`.
 
+A form or slot may render more than once on a page. Apart in keyed rows or in
+separate roots, each instance is addressable. Rendered twice in one scope (one
+form per action of a row, or a confirmation component included twice) inside a
+slot or row, the page still loads, and updates of that slot or row, including
+boosted navigation, pair the instances by position. What names such a resource
+itself fails as ambiguous, because it names no single element: an effect
+(`form.field.clear()`, `slot.put(..)`), or a page update in which it is the
+outermost resource rather than content of an enclosing one. Give instances
+that must be addressed their own name or a keyed row.
+
 Collections require non-void elements. Reusing one resource name with different
 roles is an error, rather than an implicit upgrade. Repeated collection instances
 may live under separate roots; the browser runtime validates destination
@@ -154,8 +164,10 @@ trusted raw HTML keep any marker-like text unchanged. Resource names must be
 static; `+data-hemx-slot` and the other dynamic spellings are rejected. A
 handled form needs a closing tag (`<form ...></form>`) to hold its fields; a
 self-closing `<form .../>` is rejected.
-Authoring names must remain globally unique across templates for each resource
-kind; ambiguous names are rejected, never guessed or assigned fallback IDs.
+Resource names must be unique across all templates of one build for each resource
+kind, even though resources are exported under separate template modules. A
+collision names both templates: rename one resource. Ambiguous names are never
+guessed or assigned fallback IDs.
 Rust keywords, `_`, and names colliding with generated items (such as the handle
 table `ALL_IDS` or form `_FIELDS` / `_CONTRACT` constants) are build errors with
 template-source diagnostics. Distinct symbols that collide at the numeric ID
@@ -167,6 +179,17 @@ a row or collection changes compatibility even when its resource ID is stable.
 The fingerprint also frames each control's name, kind, multiplicity,
 requiredness and numeric range metadata, plus each handle's form binding and
 parameter names. A changed request contract therefore changes compatibility.
+
+### Components shared between crates
+
+A template belongs to the crate that compiles it, and one build reads one
+template directory. A component several applications share, such as an inline
+SVG icon, lives in a crate of its own that derives `Hemplate` for it from its
+own `templates/`; each application depends on that crate and uses the type as
+a field (`{+ self.glyph +}`) or as a slot's content (`icon.put(&glyph)`). Such
+a shared template carries no Hemx markers: slots, forms and handles get their
+IDs and their build from the application that declares them, so they stay in
+the application's templates.
 
 Relative template directories and supplied surface paths resolve against the
 package root. Resource identities must remain relative to the template directory;

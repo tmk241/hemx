@@ -12,6 +12,7 @@ pub const EFFECT_BATCH_ABI_VERSION: u32 = 3;
 pub const RUNTIME_ABI_VERSION: u32 = 3;
 
 mod fold;
+pub mod interaction;
 mod rows;
 mod wire;
 pub use fold::{fold_batches, fold_run, folds_into, Coalesced, FoldRun};

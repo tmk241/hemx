@@ -12,10 +12,23 @@
   const { rootOf, forEachElement, forEachOwned, select, firstElement, attrEquals, elements, unique,
     targetFor, collectionTarget, nearestKey, fieldTargets } =
     createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION });
-  const morphing = createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes);
+  // The answer being applied right now: the form or trigger that asked
+  // (`source`), the control states its request submitted (`sent`), its request
+  // record, and whether it is a navigation to another page. Null between answers.
+  let answering = null;
+  function withAnswer(context, apply) {
+    const outer = answering;
+    answering = context || null;
+    try { return apply(); } finally { answering = outer; }
+  }
+  const morphing = createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes,
+    (control) => answering?.sent?.get(control));
   const pending = new WeakMap();
   const queues = new WeakMap();
-  const timers = new WeakMap();
+  // Admitted requests until they end, and elements with a scheduled send: a
+  // navigation to another page must find those started inside what it replaces.
+  const actions = new Set();
+  const timers = new Map();
   const everyTimers = new WeakMap();
   const revealObservers = new WeakMap();
   const revealed = new WeakMap();
@@ -37,7 +50,7 @@
     (form, source) => dom.attr(rootOf(form), BUILD) !== null && handlesEvent(form, "submit") && Boolean(
       formHandleId(form) || (ownsSubmitter(form, source) && handleId(source)) ||
       (forms.submission(form, source).method === "GET" && boosted(form))),
-    (form, source, capture) => schedule(form, "submit", source, capture));
+    (form, source, capture) => schedule(form, "submit", source, capture), controlStates);
   const isSubmitter = forms.isSubmitter;
 
   // Hiding the page ends this page lifetime: its requests stop, and work queued
@@ -225,6 +238,8 @@
 
   function formDataFor(el, eventName, source = el, capture) {
     const form = capture ? capture.form : formOwner(el);
+    // Before serializing: a `formdata` listener may change the controls.
+    const sent = capture ? capture.sent : form ? controlStates(form) : null;
     const data = capture ? capture.data : form ? successfulFormData(form, source) : new FormData();
     const handled = eventName === "submit" && ownsSubmitter(form, source) && handleId(source) ? source : el;
     const id = handleId(handled) || formHandleId(form);
@@ -237,7 +252,24 @@
     for (const { name, value } of dom.attributes(handled)) {
       if (name.startsWith(PARAM) && name.length > PARAM.length) data.set(name.slice(PARAM.length).replace(/-/g, "_"), value);
     }
-    return { form, data, submission: capture ? capture.submission : forms.submission(form, source) };
+    return { form, data, sent, submission: capture ? capture.submission : forms.submission(form, source) };
+  }
+
+  // What a form's controls hold at the moment their submission is serialized.
+  // An answer that renders exactly this state brings nothing new for a control.
+  function controlStates(form) {
+    const states = new Map();
+    for (const control of dom.formControls(form)) {
+      if (control instanceof HTMLSelectElement) {
+        states.set(control, { selected: Array.from(control.options).filter((option) => option.selected)
+          .map((option) => ({ option, value: option.value })) });
+      } else if (control instanceof HTMLInputElement && control.type !== "file") {
+        states.set(control, { value: control.value, checked: control.checked });
+      } else if (control instanceof HTMLTextAreaElement) {
+        states.set(control, { value: control.value });
+      }
+    }
+    return states;
   }
 
   function urlEncoded(data) {
@@ -345,7 +377,9 @@
 
   // The outlet's default text is final before the event: an application can
   // synchronously translate it without a later request catch overwriting it.
-  function reportError(root, error, code = "HEMX_RUNTIME_FAILED", message = String(error)) {
+  // `source` is the form or trigger whose request, or whose answer, failed;
+  // null for anything no element asked for (a stream, an application's batch).
+  function reportError(root, error, code = "HEMX_RUNTIME_FAILED", message = String(error), source = answering?.source ?? null) {
     showError(root, error, root);
     // DOMException.code is a legacy number (TimeoutError is 23), not one of
     // our public diagnostic codes. Preserve only recognized Hemx codes.
@@ -354,16 +388,18 @@
       "HEMX_ROWS_DRIFT", "HEMX_UNSUPPORTED_ABI", "HEMX_RUNTIME_FAILED",
       "HEMX_SUBMISSION_PENDING",
     ].includes(error.code) ? error.code : code;
-    emit(root, "hemx:error", { message, code: reportedCode, status: error.status || null });
+    emit(root, "hemx:error", { message, code: reportedCode, status: error.status || null, source });
   }
 
   async function send(el, eventName, source = el, capture) {
     const owner = rootOf(el);
     if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || !owner || !isBuilt(owner)) return;
     const lifetime = pageLifetime;
+    const target = formOwner(el) || el;
+    const request = { el: target, superseded: false, abort: null };
+    actions.add(request);
     try {
       if (dom.attr(el, "data-hemx-confirm") && !confirm(dom.attr(el, "data-hemx-confirm"))) return;
-      const target = formOwner(el) || el;
       const policy = requestPolicy(target, eventName);
       const active = pending.get(target);
       const tail = queues.get(target);
@@ -371,7 +407,8 @@
       // Capture policy with the submitted data, before replacing an active request.
       const timeoutMs = requestTimeout(target);
       // Capture successful controls once, at submission, also for queued work.
-      const { form, data, submission } = formDataFor(el, eventName, source, capture);
+      const { form, data, submission, sent } = formDataFor(el, eventName, source, capture);
+      const answer = { source: target, sent, request };
       const { action, method, enctype } = submission;
       const mode = method === "GET" && form && historyFor(form, source);
       const body = method === "GET" || method === "HEAD" ? undefined : requestBody(data, enctype === "multipart/form-data");
@@ -393,8 +430,9 @@
         const done = new Promise((resolve) => { finish = resolve; });
         try {
           for (let resend = false; ; resend = true) {
-            if (lifetime !== pageLifetime || !dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner || !isBuilt(owner)) return;
+            if (request.superseded || lifetime !== pageLifetime || !dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner || !isBuilt(owner)) return;
             const abort = new AbortController();
+            request.abort = abort;
             const timeout = setTimeout(
               () => abort.abort(new DOMException(`hemx request timed out after ${timeoutMs} ms`, "TimeoutError")),
               timeoutMs,
@@ -405,20 +443,20 @@
             if (!resend) showError(target, null, owner);
             try {
               if (mode) {
-                await navigateUrl(url, owner, mode, release, abort.signal);
+                await navigateUrl(url, owner, mode, release, abort.signal, answer);
                 return;
               }
               const response = await fetch(url, {
                 method, body, headers, credentials: "same-origin", signal: abort.signal,
               });
               if (token && response.headers.has("x-hemx-ledger")) ledgerActions.add(ledgerKey(url));
-              if ((pending.get(target)?.abort !== abort && policy === "latest") ||
+              if (request.superseded || (pending.get(target)?.abort !== abort && policy === "latest") ||
                   !dom.isConnected(owner) || dom.ownerDocument(owner) !== document || !dom.has(owner, ROOT)) {
                 discard(response);
                 return;
               }
               requireUsable(response, owner);
-              if (!await applyResponse(response, owner, release)) throw new Error("hemx response has no applicable content");
+              if (!await applyResponse(response, owner, release, abort.signal, answer)) throw new Error("hemx response has no applicable content");
               if (resend) showError(target, null, owner);
               return;
             } catch (rejection) {
@@ -429,7 +467,7 @@
               if (resend || !token || !ledgerActions.has(ledgerKey(url)) || !transientFailure(error)) throw error;
               // The failed attempt is reported and released like any other;
               // only its token may be sent once more.
-              reportError(owner, error, "HEMX_REQUEST_FAILED");
+              reportError(owner, error, "HEMX_REQUEST_FAILED", undefined, target);
             } finally {
               clearTimeout(timeout);
               activeRequests.delete(abort);
@@ -452,8 +490,10 @@
       } else await execute();
     } catch (error) {
       if (error.name !== "AbortError" && !error.hemxReported) {
-        reportError(owner, error, "HEMX_REQUEST_FAILED");
+        reportError(owner, error, "HEMX_REQUEST_FAILED", undefined, target);
       }
+    } finally {
+      actions.delete(request);
     }
   }
 
@@ -462,10 +502,28 @@
     const root = rootOf(anchor);
     const release = beginPending(anchor, root);
     try {
-      await navigateUrl(href, root, mode, release);
+      await navigateUrl(href, root, mode, release, undefined, { source: anchor });
     } finally {
       release();
     }
+  }
+
+  // Requests belong to the page that started them. Before a navigation to
+  // another page replaces `targets`, every request and scheduled send started
+  // inside them ends: its answer was made for content that is going away, and
+  // a morph may keep the asking element for the next page's content. The form
+  // that navigates is the exception: what it sends next (a search following
+  // what is typed) continues the navigation instead of belonging to the old page.
+  function leavePage(targets) {
+    if (!answering?.navigation) return;
+    const navigating = answering.request?.el;
+    const leaving = (el) => el !== navigating && targets.some((target) => dom.contains(target, el));
+    for (const request of actions) {
+      if (!leaving(request.el)) continue;
+      request.superseded = true;
+      request.abort?.abort(new DOMException("hemx request superseded by navigation", "AbortError"));
+    }
+    for (const el of Array.from(timers.keys())) if (leaving(el)) cancelScheduled(el);
   }
 
   // Partial navigation fetches only this origin's HTTP(S) pages, whose answers
@@ -530,7 +588,8 @@
     return null;
   }
 
-  async function navigateUrl(href, root, mode = "replace", finishPending, signal) {
+  // `asked` names the link or form that started the navigation, if one did.
+  async function navigateUrl(href, root, mode = "replace", finishPending, signal, asked) {
     const navigation = beginNavigation(root, signal);
     try {
       const url = navigationUrl(href);
@@ -551,26 +610,41 @@
       navigation.signal.throwIfAborted();
       requireUsable(response, root);
       // applyResponse checks the signal again after reading the body.
-      const result = await applyResponse(response, root, finishPending, navigation.signal);
+      const result = await applyResponse(response, root, finishPending, navigation.signal,
+        { ...asked, navigation: pageOf(url) !== shown.page });
       if (result === "navigating") return true;
       if (!result) {
         fallbackNavigation(url.href, mode);
         return true;
       }
+      // The entry is made for the page; its fragment follows natively below.
+      const page = new URL(url.href);
+      page.hash = "";
       if (mode === "push") {
         // The entry being left must be able to return to this root as well.
         history.replaceState(markedState(history.state, root), "");
-        history.pushState(markedState(null, root), "", url.href);
+        history.pushState(markedState(null, root), "", page.href);
       } else if (mode === "replace") {
-        history.replaceState(markedState(history.state, root) ?? markedState(null, root), "", url.href);
+        history.replaceState(markedState(history.state, root) ?? markedState(null, root), "", page.href);
       }
       shown = { page: pageOf(url), root };
+      if (mode !== "none" && url.href !== page.href) {
+        // Only the browser's own fragment navigation scrolls to the place,
+        // sets :target and the focus starting point, and fires hashchange.
+        // It makes this entry's state null, so the entry is marked again.
+        const state = history.state;
+        location.replace(url.href);
+        history.replaceState(state, "");
+      }
+      // Islands hold state for the page they were shown with; tell them when
+      // the root shows another, once its history entry is in place.
+      emit(root, "hemx:navigated", { url: location.href });
       return true;
     } catch (rejection) {
       // Prefer the caller's own abort reason; WebKit rejects with AbortError.
       const error = navigation.signal.aborted ? navigation.signal.reason : rejection;
       if (error.name !== "AbortError" && !error.hemxReported) {
-        reportError(root, error, "HEMX_REQUEST_FAILED");
+        reportError(root, error, "HEMX_REQUEST_FAILED", undefined, asked?.source ?? null);
       }
       return false;
     } finally {
@@ -610,7 +684,8 @@
     return bytes.buffer;
   }
 
-  async function applyResponse(response, root, finishPending, signal) {
+  // `answer` describes who asked for this response; see `answering`.
+  async function applyResponse(response, root, finishPending, signal, answer) {
     if (response.status === 204) { finishPending?.(); return true; }
     if (response.redirected) {
       discard(response);
@@ -636,7 +711,7 @@
       // The root may have changed build while the body was read.
       if (!compatibleFingerprint(response, root)) { finishPending?.(); throw staleError(response.status); }
       finishPending?.();
-      return updateHtml(html, root, response.headers.get("x-hemx-title"));
+      return withAnswer(answer, () => updateHtml(html, root, response.headers.get("x-hemx-title")));
     }
     if (type.includes("application/hemx")) {
       const bytes = await readWireBody(response);
@@ -644,7 +719,7 @@
       finishPending?.();
       // A batch that found its rows drifted is being healed by a refetch; the
       // request itself succeeded.
-      if (!applyBatch(bytes, root) && drifted.get(root || document) !== "healing") {
+      if (!withAnswer(answer, () => applyBatch(bytes, root)) && drifted.get(root || document) !== "healing") {
         const error = new Error("hemx effect application failed");
         error.hemxReported = true;
         throw error;
@@ -810,14 +885,14 @@
   }
 
   // Without moveBefore a row can still be reinserted, unless that would lose
-  // browser state it holds; then nothing changes.
+  // browser state it holds. Such a row stays where it is and the rows around
+  // it move instead; only two of them having to pass each other fails.
   function stateError(key) {
     return new Error(`hemx row ${key} holds focus, a selection, a frame, media or an open dialog and cannot move without native moveBefore`);
   }
 
-  // Indices of a longest strictly increasing subsequence: those rows already
-  // stand in the declared relative order and need not move.
-  function stableIndices(values) {
+  // Indices of a longest strictly increasing subsequence.
+  function increasing(values) {
     const tails = [], previous = new Array(values.length);
     for (let i = 0; i < values.length; i++) {
       let low = 0, high = tails.length;
@@ -828,9 +903,76 @@
       previous[i] = low > 0 ? tails[low - 1] : -1;
       tails[low] = i;
     }
+    const found = [];
+    for (let i = tails.length ? tails[tails.length - 1] : -1; i !== -1; i = previous[i]) found.push(i);
+    return found;
+  }
+
+  // The rows that need not move: a longest run already in the declared
+  // relative order that contains every `pinned` index (ascending). Returns the
+  // first pinned index that would have to pass an earlier pinned one instead,
+  // as `{ blocked }`, when no such run exists.
+  function stableIndices(values, pinned) {
     const stable = new Set();
-    for (let i = tails.length ? tails[tails.length - 1] : -1; i !== -1; i = previous[i]) stable.add(i);
-    return stable;
+    let from = 0, low = -1;
+    for (const stop of [...pinned, values.length]) {
+      const high = stop < values.length ? values[stop] : Infinity;
+      if (high <= low) return { blocked: stop };
+      const between = [];
+      for (let i = from; i < stop; i++) if (values[i] > low && values[i] < high) between.push(i);
+      for (const index of increasing(between.map((i) => values[i]))) stable.add(between[index]);
+      if (stop < values.length) stable.add(stop);
+      low = high;
+      from = stop + 1;
+    }
+    return { stable };
+  }
+
+  // Which of `order`'s live rows must move so that they stand in that order.
+  // `supplied` rows are what live rows become, so their state counts as well.
+  // Throws before anything changes when rows that cannot move would have to.
+  function rowsToMove(container, live, supplied, order) {
+    const position = new Map(Array.from(live.keys(), (key, index) => [key, index]));
+    const retained = order.filter((key) => live.has(key));
+    const fixed = (key) => !dom.canRelocate(container, live.get(key)) ||
+      (supplied.has(key) && !dom.canRelocate(container, supplied.get(key)));
+    const pinned = dom.canMove(container) ? [] : retained.flatMap((key, index) => fixed(key) ? [index] : []);
+    const { stable, blocked } = stableIndices(retained.map((key) => position.get(key)), pinned);
+    if (!stable) throw stateError(retained[blocked]);
+    return new Set(retained.filter((_, index) => !stable.has(index)));
+  }
+
+  // Make `container` hold exactly `order`: `live` maps every current row's key
+  // to its element in document order, `supplied` the new or changed rows.
+  // Returns the commit, having checked everything it will do.
+  function declareRows(container, live, supplied, order) {
+    for (const key of order) {
+      if (!live.has(key) && !supplied.has(key)) throw new Error(`hemx row ${key} has no element`);
+    }
+    const declared = new Set(order);
+    checkJoinedRadios(container,
+      [...supplied].filter(([key]) => !live.has(key)).map(([, row]) => row),
+      [...live].filter(([key]) => !declared.has(key)).map(([, row]) => row));
+    const moved = rowsToMove(container, live, supplied, order);
+    // Every reconciliation is checked before the first one runs.
+    for (const [key, row] of supplied) if (live.has(key)) morphing.checkElement(live.get(key), row);
+    return () => {
+      // Changed rows reconcile in place, absent rows go, then placement. A row
+      // whose tag changed is a new element: placement must use that one.
+      for (const [key, row] of supplied) if (live.has(key)) {
+        forgetSubtreeOrders(live.get(key));
+        live.set(key, morphing.morphElement(live.get(key), row));
+      }
+      for (const [key, row] of live) if (!declared.has(key)) dom.remove(row);
+      let reference = null;
+      for (let i = order.length - 1; i >= 0; i--) {
+        const key = order[i];
+        const node = live.get(key) || supplied.get(key);
+        if (!live.has(key)) dom.insertBefore(container, node, reference);
+        else if (moved.has(key)) morphing.move(container, node, reference);
+        reference = node;
+      }
+    };
   }
 
   // A collection holds exactly the declared keys in the declared order. Every
@@ -843,38 +985,7 @@
     for (const child of dom.children(container)) live.set(liveRowKey(child, live), child);
     const supplied = new Map(op.rows.map(([key, html]) =>
       [key, rowElement(morphing.parse(container, html), op.target, key, ["row", "declared"])]));
-    for (const key of op.order) {
-      if (!live.has(key) && !supplied.has(key)) throw new Error(`hemx row ${key} has no element`);
-    }
-    const declared = new Set(op.order);
-    checkJoinedRadios(container,
-      [...supplied].filter(([key]) => !live.has(key)).map(([, row]) => row),
-      [...live].filter(([key]) => !declared.has(key)).map(([, row]) => row));
-    const currentIndex = new Map(Array.from(live.keys(), (key, index) => [key, index]));
-    const retained = op.order.filter((key) => live.has(key));
-    const stable = stableIndices(retained.map((key) => currentIndex.get(key)));
-    const moved = new Set(retained.filter((_, index) => !stable.has(index)));
-    for (const key of moved) {
-      if (!dom.canRelocate(container, live.get(key)) ||
-          (supplied.has(key) && !dom.canRelocate(container, supplied.get(key)))) throw stateError(key);
-    }
-    // Every reconciliation is checked before the first one runs.
-    for (const [key, row] of supplied) if (live.has(key)) morphing.checkElement(live.get(key), row);
-    // Commit: changed rows reconcile in place, absent rows go, then placement. A
-    // row whose tag changed is a new element: placement must use that one.
-    for (const [key, row] of supplied) if (live.has(key)) {
-      forgetSubtreeOrders(live.get(key));
-      live.set(key, morphing.morphElement(live.get(key), row));
-    }
-    for (const [key, row] of live) if (!declared.has(key)) dom.remove(row);
-    let reference = null;
-    for (let i = op.order.length - 1; i >= 0; i--) {
-      const key = op.order[i];
-      const node = live.get(key) || supplied.get(key);
-      if (!live.has(key)) dom.insertBefore(container, node, reference);
-      else if (moved.has(key)) morphing.move(container, node, reference);
-      reference = node;
-    }
+    declareRows(container, live, supplied, op.order)();
     orderHashes.delete(container);
     return true;
   }
@@ -986,9 +1097,27 @@
         }
       }
     }
-    for (const key of moving) {
-      if (!dom.canRelocate(container, liveRow(key)) ||
-          (parsed.has(key) && !dom.canRelocate(container, parsed.get(key)))) throw stateError(key);
+    const fixed = Array.from(moving).find((key) => !dom.canRelocate(container, liveRow(key)) ||
+      (parsed.has(key) && !dom.canRelocate(container, parsed.get(key))));
+    if (fixed !== undefined) {
+      // A step moves a row that cannot be reinserted. The order the steps
+      // produce may still be reached by moving the rows around it, so declare
+      // that order instead. Steps that remove a row and create it again ask
+      // for a fresh element, which a declaration would not make.
+      if (Array.from(everCreated).some((key) => liveRow(key) !== null)) throw stateError(fixed);
+      const live = new Map();
+      for (const child of dom.children(container)) live.set(liveRowKey(child, live), child);
+      const order = Array.from(live.keys());
+      for (const step of op.steps) {
+        const at = order.indexOf(step.key);
+        if (at !== -1) order.splice(at, 1);
+        if (step.op === "place") order.splice(step.before === null ? order.length : order.indexOf(step.before), 0, step.key);
+      }
+      const kept = new Set(order);
+      declareRows(container, live, new Map(Array.from(parsed).filter(([key]) => kept.has(key))), order)();
+      orderHashes.set(container, op.to);
+      drifted.delete(scope);
+      return true;
     }
     // Every row a step inserts is checked, also one a later step removes again:
     // while it is in the document it belongs to its radio groups.
@@ -1188,6 +1317,7 @@
       plans.push({ target, source });
     });
     if (missingTarget) return false;
+    leavePage(plans.map((plan) => plan.target));
     for (const plan of plans) morphing.morphElement(plan.target, plan.source);
     return plans.length > 0;
   }
@@ -1200,9 +1330,10 @@
     const target = unique(elements(scope, (node) => namedSlot(node, name)), `named slot ${name}`);
     if (!target) return false;
     const source = unique(elements(sourceScope, (node) => namedSlot(node, name)), `source named slot ${name}`);
+    if (!source && fallback === undefined) return false;
+    leavePage([target]);
     if (source) morphing.morphElement(target, source);
-    else if (fallback !== undefined) morphing.morph(target, fallback);
-    else return false;
+    else morphing.morph(target, fallback);
     return true;
   }
 
@@ -1244,6 +1375,15 @@
         const nav = closestInRoot(event.target, root, (el) =>
           el instanceof HTMLAnchorElement && dom.has(el, "href") && boosted(el));
         if (name === "click" && nav && sameOriginNav(event, nav)) {
+          // A place on the page already shown is the browser's to go to:
+          // nothing is fetched, and :target, scrolling and hashchange are native.
+          const to = new URL(nav.href);
+          if (pageOf(to) === pageOf(location) && nav.href.includes("#")) {
+            // The latest navigation wins here too: one still on its way to
+            // another page must not arrive after this choice.
+            navigations.get(root)?.abort(new DOMException("hemx navigation superseded", "AbortError"));
+            return;
+          }
           event.preventDefault();
           navigate(nav, historyFor(nav));
           return;
@@ -1768,8 +1908,10 @@
     runtimeAbiVersion,
     roots,
     rootOf,
-    applyHtml: (html, root, title) => applyHtml(html, ownedRoot(root), title),
-    applyBatch: (buffer, root) => applyBatch(buffer, ownedRoot(root)),
+    // An application's own content answers no request, also when it is applied
+    // from a listener that runs while an answer is.
+    applyHtml: (html, root, title) => withAnswer(null, () => applyHtml(html, ownedRoot(root), title)),
+    applyBatch: (buffer, root) => withAnswer(null, () => applyBatch(buffer, ownedRoot(root))),
     decodeBatch,
   });
 

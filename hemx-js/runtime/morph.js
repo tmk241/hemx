@@ -1,6 +1,8 @@
 // The correspondence and control snapshots live for one operation only. The DOM
 // remains the source of both server defaults and browser-owned control state.
-function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes) {
+// `submitted(control)` is the state the request being answered sent for a
+// control, if its form was part of it.
+function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes, submitted) {
   const HTML = "http://www.w3.org/1999/xhtml";
   const resetForm = HTMLFormElement.prototype.reset;
   const is = (node, name) => dom.element(node) && dom.namespaceURI(node) === HTML && dom.localName(node) === name;
@@ -80,6 +82,7 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
     const all = [];
     const byNode = new Map();
     const identities = new Map();
+    const repeated = new Set();
     function visit(node, parent, scope, path) {
       const own = ownership(node);
       const ownedScope = own ? [...scope, own] : scope;
@@ -93,7 +96,11 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
       all.push(record);
       byNode.set(node, record);
       for (const identity of ids) {
-        if (identities.has(identity)) fail(`duplicate explicit identity ${identity}`);
+        // A resource may render more than once in a scope, such as one form
+        // per action of a row. It then names no single node; only an effect
+        // that addresses it is an error, where the runtime reports it.
+        if (identities.has(identity) && own && identity === ids[0]) repeated.add(identity);
+        else if (identities.has(identity)) fail(`duplicate explicit identity ${identity}`);
         identities.set(identity, record);
       }
       if (!record.opaque) {
@@ -105,7 +112,15 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
       return record;
     }
     const roots = nodes.map((node, i) => visit(node, null, [], [i]));
-    return { roots, all, byNode, identities };
+    return { roots, all, byNode, identities, repeated };
+  }
+
+  // A resource repeated in a scope of either tree corresponds in both like
+  // unmarked nodes: by position.
+  function positional(tree, repeated) {
+    if (!repeated.size) return;
+    for (const identity of repeated) tree.identities.delete(identity);
+    for (const record of tree.all) record.ids = record.ids.filter((identity) => !repeated.has(identity));
   }
 
   function correspond(old, next, target, box, wholeElement) {
@@ -164,7 +179,7 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
       for (const record of incoming) {
         if (!record.ids.length && !record.match) {
           const candidate = available[position++];
-          if (candidate && compatible(candidate.node, record.node)) {
+          if (candidate && compatible(candidate.node, record.node) && JSON.stringify(candidate.own) === JSON.stringify(record.own)) {
             // Duplicate option values are not a value-based identity. Only an
             // unchanged local position/text can supply anonymous correspondence.
             const optionFits = !is(record.node, "option") || (candidate.node.value === record.node.value && dom.textContent(candidate.node) === dom.textContent(record.node));
@@ -278,7 +293,11 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
         };
         const unchanged = before && before.multiple === source.multiple && oldDefaults.length === newDefaults.length && oldDefaults.every((option) => newDefaults.some((incomingOption) => mapped(incomingOption) === option.node && incomingOption.value === option.value));
         const liveSelection = previous.filter((option) => option.selected).map((node) => ({ node, value: node.value }));
-        const desired = unchanged ? incoming.filter((option) => liveSelection.some((oldOption) => oldOption.node === mapped(option) && oldOption.value === option.value)) : newDefaults;
+        // The response selects exactly what its own request submitted.
+        const sent = before && before.multiple === source.multiple && submitted(before)?.selected;
+        const echoed = sent && sent.length === newDefaults.length && newDefaults.every((option) =>
+          sent.some((chosen) => chosen.option === mapped(option) && chosen.value === option.value));
+        const desired = unchanged || echoed ? incoming.filter((option) => liveSelection.some((oldOption) => oldOption.node === mapped(option) && oldOption.value === option.value)) : newDefaults;
         controls.push({ record, kind: "select", desired: desired.map((option) => next.byNode.get(option)) });
       }
     }
@@ -404,7 +423,12 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
       const defaultsBefore = before.filter((radio) => radio.defaultChecked);
       const defaultsAfter = after.filter((radio) => radio.defaultChecked);
       const unchanged = before.length > 0 && defaultsBefore.length === defaultsAfter.length && defaultsBefore.every((radio, i) => radio.token === defaultsAfter[i].token && radio.value === defaultsAfter[i].value);
-      const selected = unchanged ? before.find((radio) => radio.checked) : defaultsAfter[defaultsAfter.length - 1];
+      // The response checks exactly the radio its own request submitted.
+      // The same holds for a group submitted with nothing checked.
+      const sent = before.filter((radio) => submitted(radio.token)?.checked);
+      const echoed = before.some((radio) => submitted(radio.token)) && sent.length === defaultsAfter.length &&
+        sent.every((radio, i) => radio.token === defaultsAfter[i].token && submitted(radio.token).value === defaultsAfter[i].value);
+      const selected = unchanged || echoed ? before.find((radio) => radio.checked) : defaultsAfter[defaultsAfter.length - 1];
       const choice = selected && after.find((radio) => radio.token === selected.token && radio.value === selected.value);
       groups.push({ radios: after, choice });
     }
@@ -415,19 +439,26 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
     for (const state of controls) {
       const node = state.record.live;
       if (state.kind === "input") {
+        // A live value is an unsent edit while the server's default is
+        // unchanged, and also when the response renders just what its own
+        // request submitted: whatever was typed since is newer than that.
+        const sent = submitted(node);
         if (node.type !== "file") {
-          const value = state.defaultValue === state.desiredDefaultValue ? state.value : state.desiredValue;
+          const keep = state.defaultValue === state.desiredDefaultValue || sent?.value === state.desiredValue;
+          const value = keep ? state.value : state.desiredValue;
           if (node.value !== value) node.value = value;
         }
         // Named radios are reconciled together after all associations settle.
         if (node.type === "checkbox" || (node.type === "radio" && !radios.some((group) => group.radios.some((radio) => radio.token === node)))) {
-          const checked = state.defaultChecked === state.desiredChecked ? state.checked : state.desiredChecked;
+          const keep = state.defaultChecked === state.desiredChecked || sent?.checked === state.desiredChecked;
+          const checked = keep ? state.checked : state.desiredChecked;
           if (node.checked !== checked) node.checked = checked;
         }
       } else if (state.kind === "textarea") {
         // defaultValue is text content, so this must follow child reconciliation.
         if (node.defaultValue !== state.desiredValue) node.defaultValue = state.desiredValue;
-        const value = state.defaultValue === state.desiredValue ? state.value : state.desiredValue;
+        const keep = state.defaultValue === state.desiredValue || submitted(node)?.value === state.desiredValue;
+        const value = keep ? state.value : state.desiredValue;
         if (node.value !== value) node.value = value;
       } else {
         const desired = new Set(state.desired.map((record) => record.live));
@@ -456,6 +487,9 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
     const ownRoot = wholeElement && (dom.has(target, ROOT) || dom.has(box, ROOT));
     const old = indexTree(oldNodes, ownRoot ? target : null);
     const next = indexTree(newNodes, ownRoot ? box : null);
+    const repeated = new Set([...old.repeated, ...next.repeated]);
+    positional(old, repeated);
+    positional(next, repeated);
     correspond(old, next, target, box, wholeElement);
     if (wholeElement && dom.nodeType(host) === 9 && !next.roots[0].match) {
       // Two document elements cannot coexist while retained descendants move.

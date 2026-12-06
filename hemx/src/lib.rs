@@ -16,6 +16,9 @@ pub use hemx_core::{
 pub use hemx_core::{ComponentRef, EventName, GeneratedTarget, Handle, ParamName};
 pub use hemx_derive::{app, component, form, handler, surface};
 
+/// The interaction protocol for adapters of other transports than Axum.
+pub use hemx_core::interaction;
+
 /// Advanced/raw hemx primitives used by generated code, integrations, and tests.
 ///
 /// Beginner-facing application code should prefer generated targets, generated

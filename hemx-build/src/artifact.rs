@@ -347,7 +347,7 @@ impl Resources {
             Some(existing) if existing.resource.symbol != resource.symbol => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "duplicate generated identifier `{}` for `{}` and `{}`",
+                    "duplicate generated identifier `{}` for `{}` and `{}`; resource names must be unique across all templates of one build for each resource kind; rename one",
                     resource.ident, existing.resource.symbol, resource.symbol
                 ),
             )),
@@ -885,7 +885,7 @@ pub(super) fn insert_resource<'a>(
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "duplicate generated identifier `{}` for `{}` and `{}`",
+                    "duplicate generated identifier `{}` for `{}` and `{}`; resource names must be unique across all templates of one build for each resource kind; rename one",
                     resource.ident, existing.symbol, resource.symbol
                 ),
             ))

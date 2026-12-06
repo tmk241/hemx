@@ -740,7 +740,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string(),
-            "duplicate generated identifier `summary` for `panel.heml::summary` and `other.heml::summary`"
+            "duplicate generated identifier `summary` for `panel.heml::summary` and `other.heml::summary`; resource names must be unique across all templates of one build for each resource kind; rename one"
         );
 
         let invalid_surface = surface_for_heml_source(
@@ -785,7 +785,7 @@ mod tests {
                     )
                     .unwrap_err()
                     .to_string(),
-                "duplicate generated identifier `shared` for `first.heml::shared` and `second.heml::shared`",
+                "duplicate generated identifier `shared` for `first.heml::shared` and `second.heml::shared`; resource names must be unique across all templates of one build for each resource kind; rename one",
                 "{kind} collision must propagate"
             );
         }
@@ -1558,7 +1558,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(form_error.kind(), io::ErrorKind::InvalidData);
-        assert!(form_error.to_string().contains("b.heml: bytes 32..56: duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`"));
+        assert!(form_error.to_string().contains("b.heml: bytes 32..56: duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`; resource names must be unique across all templates of one build for each resource kind; rename one"));
 
         std::fs::remove_file(templates.join("b.heml")).unwrap();
         std::fs::write(

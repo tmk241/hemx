@@ -22,7 +22,7 @@ use futures_util::{stream, Stream, StreamExt};
 use hemx_core::{BuildFingerprint, EffectBatch, IntoEffect, WireError};
 use tokio::sync::broadcast;
 
-use crate::{encode_sse_batch, Folding, Frame, HEMX_SSE_EVENT};
+use crate::{encode_sse_batch, Folding, Frame, SSE_EVENT};
 
 /// The position of a client in a [`Live`] channel's sequence of batches.
 ///
@@ -293,7 +293,7 @@ impl Live {
 
 fn event(id: Cursor, data: &str) -> Event {
     Event::default()
-        .event(HEMX_SSE_EVENT)
+        .event(SSE_EVENT)
         .id(id.to_string())
         .data(data)
 }

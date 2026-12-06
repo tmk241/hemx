@@ -5,8 +5,8 @@ use axum::{
 };
 use futures_util::{stream, StreamExt};
 use hemx_axum::{
-    encode_sse_batch, sse, sse_event, sse_until_done, EffectResponse, HEMX_CONTENT_TYPE,
-    HEMX_FINGERPRINT_HEADER,
+    encode_sse_batch, sse, sse_event, sse_until_done, EffectResponse, CONTENT_TYPE,
+    FINGERPRINT_HEADER,
 };
 use hemx_core::{
     BuildFingerprint, Effect, EffectBatch, IntoEffect, ResourceId, ResourceKind, ResourceRef,
@@ -61,8 +61,8 @@ async fn invalid_effect_responses_return_actionable_500_without_wire_headers_or_
     for (batch, expected) in invalid_batches() {
         let response = EffectResponse { batch }.into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_ne!(response.headers()[header::CONTENT_TYPE], HEMX_CONTENT_TYPE);
-        assert!(!response.headers().contains_key(HEMX_FINGERPRINT_HEADER));
+        assert_ne!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
+        assert!(!response.headers().contains_key(FINGERPRINT_HEADER));
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(
             body.as_ref(),

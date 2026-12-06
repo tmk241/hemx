@@ -25,19 +25,15 @@ pub use forms::{
     Form, FromInteractionForm, InteractionFile, InteractionForm, InteractionRequest,
     MultipartLimits,
 };
-pub use ledger::{
-    Claim, Ledger, LedgerLimits, MemoryLedger, Recorded, Token, HEMX_LEDGER_HEADER,
-    HEMX_TOKEN_HEADER,
-};
+pub use hemx_js::RuntimeScript;
+pub use ledger::{Claim, Ledger, LedgerLimits, MemoryLedger, Recorded, Token};
 pub use live::{Cursor, Live, Resume};
 
-pub const HEMX_PARTIAL_HEADER: &str = "x-hemx-partial";
-pub const HEMX_FINGERPRINT_HEADER: &str = "x-hemx-fingerprint";
-pub const HEMX_TITLE_HEADER: &str = "x-hemx-title";
-pub const HEMX_CONTENT_TYPE: &str = "application/hemx";
-pub const HEMX_HANDLE_FIELD: &str = "__h";
-/// Hidden field carrying the build fingerprint of the page that rendered a form.
-pub const HEMX_BUILD_FIELD: &str = "__b";
+/// The protocol's names, defined once in `hemx_core::interaction`.
+pub use hemx_core::interaction::{
+    BUILD_FIELD, CONTENT_TYPE, FINGERPRINT_HEADER, HANDLE_FIELD, LEDGER_HEADER, PARTIAL_HEADER,
+    SSE_END_EVENT, SSE_EVENT, TITLE_HEADER, TOKEN_HEADER,
+};
 
 /// Request extension that admits `Sec-Fetch-Site: same-site` interactions.
 ///
@@ -47,10 +43,6 @@ pub const HEMX_BUILD_FIELD: &str = "__b";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AllowSameSite;
 pub const HEMX_RUNTIME_CONTENT_TYPE: &str = "application/javascript; charset=utf-8";
-pub const HEMX_SSE_EVENT: &str = "hemx";
-/// SSE event name that tells the runtime a finished stream is over: it closes
-/// its `EventSource` instead of reconnecting. Sent by [`sse_until_done`].
-pub const HEMX_SSE_END_EVENT: &str = "hemx-end";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeJs;
@@ -66,24 +58,6 @@ pub const fn runtime_js_hash() -> &'static str {
 pub const fn runtime_js_path() -> &'static str {
     hemx_js::RUNTIME_JS_PATH
 }
-
-/// The runtime script's URL as a value that Hemplate accepts in `<script src>`.
-///
-/// Hemplate refuses a plain string there, because even an `https:` URL there
-/// would load code. This path is a constant of the build: same-origin and
-/// content-addressed. Use it as a template field and no unchecked constructor
-/// is needed in application code:
-/// `<script src="{+ self.runtime +}" defer></script>`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RuntimeScript;
-
-impl std::fmt::Display for RuntimeScript {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(runtime_js_path())
-    }
-}
-
-impl hemplate_runtime::ResourceValue for RuntimeScript {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PageMode {
@@ -381,7 +355,7 @@ impl HandlerRegistry {
         self.handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = T::from_interaction_form(&form).map_err(|error| {
                     DispatchRejection::InvalidForm {
                         handle_id,
@@ -431,7 +405,7 @@ impl HandlerRegistry {
         self.handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = T::from_interaction_form(&form).map_err(|error| {
                     DispatchRejection::InvalidForm {
                         handle_id,
@@ -460,7 +434,7 @@ impl HandlerRegistry {
         self.handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 match handler(C::from_handler_state(state.clone())) {
                     Ok(effects) => Ok(effects.into_batch(fingerprint)),
                     Err(error) => map_handler_failure(error, handle_id, fingerprint),
@@ -487,7 +461,7 @@ impl HandlerRegistry {
         self.handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = T::from_interaction_form(&form).map_err(|error| {
                     DispatchRejection::InvalidForm {
                         handle_id,
@@ -537,7 +511,7 @@ impl HandlerRegistry {
         self.async_handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = match T::from_interaction_form(&form) {
                     Ok(input) => input,
                     Err(error) => {
@@ -596,7 +570,7 @@ impl HandlerRegistry {
         self.async_handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let future = handler(C::from_handler_state(state.clone()));
                 Box::pin(async move {
                     match future.await {
@@ -626,7 +600,7 @@ impl HandlerRegistry {
         self.async_handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = match T::from_interaction_form(&form) {
                     Ok(input) => input,
                     Err(error) => {
@@ -663,7 +637,7 @@ impl HandlerRegistry {
         self.async_handlers.insert(
             handle_id,
             Box::new(move |form| {
-                let handle_id = form.handle_id;
+                let handle_id = form.handle_id();
                 let input = match T::from_interaction_form(&form) {
                     Ok(input) => input,
                     Err(error) => {
@@ -875,7 +849,7 @@ impl HandlerRegistry {
 
     pub fn dispatch(&self, form: InteractionForm) -> Result<EffectResponse, DispatchRejection> {
         form.require_build(self.fingerprint)?;
-        let handle_id = form.handle_id;
+        let handle_id = form.handle_id();
         let Some(handler) = self.handlers.get(&handle_id) else {
             return Err(DispatchRejection::UnknownHandle(handle_id));
         };
@@ -889,7 +863,7 @@ impl HandlerRegistry {
         form: InteractionForm,
     ) -> Result<EffectResponse, DispatchRejection> {
         self.validate_dispatch(&form)?;
-        let handle_id = form.handle_id;
+        let handle_id = form.handle_id();
         if let Some(handler) = self.async_handlers.get(&handle_id) {
             return Ok(EffectResponse {
                 batch: handler(form).await?,
@@ -901,8 +875,8 @@ impl HandlerRegistry {
     // Shared with ledger admission: a cached response must not bypass dispatch guards.
     fn validate_dispatch(&self, form: &InteractionForm) -> Result<(), DispatchRejection> {
         form.require_build(self.fingerprint)?;
-        if !self.contains(form.handle_id) {
-            return Err(DispatchRejection::UnknownHandle(form.handle_id));
+        if !self.contains(form.handle_id()) {
+            return Err(DispatchRejection::UnknownHandle(form.handle_id()));
         }
         Ok(())
     }
@@ -1073,7 +1047,7 @@ impl DispatchRegistry for HandlerRegistry {
 impl PageMode {
     pub fn from_headers(headers: &HeaderMap) -> Self {
         match headers
-            .get(HEMX_PARTIAL_HEADER)
+            .get(PARTIAL_HEADER)
             .and_then(|value| value.to_str().ok())
         {
             Some("1") => Self::Partial,
@@ -1095,16 +1069,16 @@ impl IntoResponse for PageResponse {
         if self.mode == PageMode::Partial {
             response
                 .headers_mut()
-                .insert(HEMX_PARTIAL_HEADER, HeaderValue::from_static("1"));
+                .insert(PARTIAL_HEADER, HeaderValue::from_static("1"));
         }
         response
             .headers_mut()
-            .insert(HEMX_FINGERPRINT_HEADER, fingerprint_header(fingerprint));
+            .insert(FINGERPRINT_HEADER, fingerprint_header(fingerprint));
         if let Some(title) = self
             .title
             .and_then(|title| HeaderValue::from_str(&title).ok())
         {
-            response.headers_mut().insert(HEMX_TITLE_HEADER, title);
+            response.headers_mut().insert(TITLE_HEADER, title);
         }
         response
     }
@@ -1127,12 +1101,11 @@ impl IntoResponse for EffectResponse {
             }
         };
         let mut response = Response::new(Body::from(bytes));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
         response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(HEMX_CONTENT_TYPE),
-        );
-        response.headers_mut().insert(
-            HEMX_FINGERPRINT_HEADER,
+            FINGERPRINT_HEADER,
             fingerprint_header(self.batch.fingerprint),
         );
         response
@@ -1151,7 +1124,7 @@ impl IntoResponse for DispatchRejection {
                     .into_response();
                 response
                     .headers_mut()
-                    .insert(HEMX_FINGERPRINT_HEADER, fingerprint_header(expected));
+                    .insert(FINGERPRINT_HEADER, fingerprint_header(expected));
                 response
             }
             Self::UnknownHandle(handle_id) => (
@@ -1215,7 +1188,7 @@ where
 {
     Sse::new(Folding::new(batches).map(|frame| {
         let data = encode_sse_batch(frame?.borrow())?;
-        Ok(Event::default().event(HEMX_SSE_EVENT).data(data))
+        Ok(Event::default().event(SSE_EVENT).data(data))
     }))
     .keep_alive(KeepAlive::default())
 }
@@ -1223,7 +1196,7 @@ where
 /// Stream batches for work that finishes, such as one job's progress.
 ///
 /// Like [`sse`], but the end of `batches` means the work is done: a final
-/// [`HEMX_SSE_END_EVENT`] tells the browser to close its `EventSource`, so it
+/// [`SSE_END_EVENT`] tells the browser to close its `EventSource`, so it
 /// does not reconnect to a stream that has nothing more to say. End with an
 /// error instead (for example at shutdown) and no end event is sent; the
 /// browser reconnects as usual.
@@ -1237,11 +1210,11 @@ where
 {
     let frames = Folding::new(batches).map(|frame| {
         let data = encode_sse_batch(frame?.borrow())?;
-        Ok(Event::default().event(HEMX_SSE_EVENT).data(data))
+        Ok(Event::default().event(SSE_EVENT).data(data))
     });
     let end = futures_util::stream::once(async {
         // An event with empty data is never dispatched by EventSource.
-        Ok(Event::default().event(HEMX_SSE_END_EVENT).data("done"))
+        Ok(Event::default().event(SSE_END_EVENT).data("done"))
     });
     // A failed stream stops at its error; only a clean end reaches `end`.
     let until_error = frames.chain(end).scan(false, |failed, item| {
@@ -1345,7 +1318,7 @@ where
 /// Build one SSE event only if the batch is valid and within wire budgets.
 pub fn sse_event(batch: EffectBatch) -> Result<Event, WireError> {
     Ok(Event::default()
-        .event(HEMX_SSE_EVENT)
+        .event(SSE_EVENT)
         .data(encode_sse_batch(&batch)?))
 }
 
@@ -1383,9 +1356,8 @@ fn base64_url_no_pad(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        base64_url_no_pad, encode_sse_batch,
-        forms::{parse_urlencoded_pairs, percent_decode},
-        sse, BuildFingerprint, InteractionForm, InteractionFormRejection, HEMX_SSE_EVENT,
+        base64_url_no_pad, encode_sse_batch, sse, BuildFingerprint, InteractionForm,
+        InteractionFormRejection, SSE_EVENT,
     };
     use axum::{
         body::{to_bytes, Body},
@@ -1441,36 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn urlencoded_decoder_handles_standard_escapes_and_rejects_malformed_input() {
-        assert_eq!(
-            parse_urlencoded_pairs(
-                b"empty=&space=+&slash=%2f&digit=%39&upper=%4A&lower=%4a&repeat=1&repeat=2"
-            ),
-            Ok(vec![
-                ("empty".into(), String::new()),
-                ("space".into(), " ".into()),
-                ("slash".into(), "/".into()),
-                ("digit".into(), "9".into()),
-                ("upper".into(), "J".into()),
-                ("lower".into(), "J".into()),
-                ("repeat".into(), "1".into()),
-                ("repeat".into(), "2".into()),
-            ])
-        );
-        assert_eq!(parse_urlencoded_pairs(b""), Ok(Vec::new()));
-        for malformed in [
-            b"bad=%".as_slice(),
-            b"bad=%0".as_slice(),
-            b"bad=%gg".as_slice(),
-            b"bad=%0g".as_slice(),
-            b"%gg=value".as_slice(),
-        ] {
-            assert_eq!(
-                parse_urlencoded_pairs(malformed),
-                Err(InteractionFormRejection::InvalidBody)
-            );
-        }
-        assert_eq!(percent_decode(b"a+b%2Fc"), Ok("a b/c".into()));
+    fn a_malformed_urlencoded_body_is_an_invalid_body_rejection() {
         assert_eq!(
             InteractionForm::parse_urlencoded(b"__h=1&bad=%"),
             Err(InteractionFormRejection::InvalidBody)
@@ -1496,7 +1439,7 @@ mod tests {
 
         assert_eq!(
             String::from_utf8(body.to_vec()).unwrap(),
-            format!("event: {HEMX_SSE_EVENT}\ndata: {encoded}\n\n")
+            format!("event: {SSE_EVENT}\ndata: {encoded}\n\n")
         );
         assert!(!encoded.contains('='));
     }
@@ -1527,7 +1470,7 @@ mod tests {
 
         let form = InteractionForm::from_request(request, &()).await.unwrap();
 
-        assert_eq!(form.handle_id, 7);
+        assert_eq!(form.handle_id(), 7);
         assert_eq!(form.value("title"), Some("Report"));
         let file = form.file("upload").unwrap();
         assert_eq!(file.file_name.as_deref(), Some("a.txt"));

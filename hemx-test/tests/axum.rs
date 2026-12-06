@@ -5,7 +5,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{get, post};
 use axum::Router;
-use hemx_axum::{EffectResponse, InteractionForm, HEMX_CONTENT_TYPE};
+use hemx_axum::{EffectResponse, InteractionForm, CONTENT_TYPE};
 use hemx_core::{BuildFingerprint, Handle, Slot};
 
 async fn effects() -> EffectResponse {
@@ -41,13 +41,13 @@ async fn request_header(headers: HeaderMap) -> String {
 
 async fn malformed_wire() -> Response<Body> {
     Response::builder()
-        .header(header::CONTENT_TYPE, HEMX_CONTENT_TYPE)
+        .header(header::CONTENT_TYPE, CONTENT_TYPE)
         .body(Body::from(vec![0xff, 0x00, 0x01]))
         .unwrap()
 }
 
 async fn form(form: InteractionForm) -> String {
-    format!("{}:{}", form.handle_id, form.value("title").unwrap_or(""))
+    format!("{}:{}", form.handle_id(), form.value("title").unwrap_or(""))
 }
 
 fn router() -> Router {
@@ -70,7 +70,7 @@ async fn inspects_effect_response_from_real_router() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.content_type(), Some(HEMX_CONTENT_TYPE));
+    assert_eq!(response.content_type(), Some(CONTENT_TYPE));
     assert!(!response.body().is_empty());
     assert!(response
         .effects()

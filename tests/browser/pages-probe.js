@@ -1,0 +1,239 @@
+// Observations only: Rust owns the expected outcomes. These cases follow one
+// page through navigation: places on a page, requests that belong to a page,
+// who an error is for, and what a response may change in a control.
+async function observePageCases({ observe, root, waitFor, pause }) {
+  // Requests are held until the case answers them, in whatever order it likes.
+  function hold(w) {
+    const calls = [];
+    w.fetch = (url, options = {}) => new Promise((resolve) => {
+      const target = new URL(url, w.location.href);
+      calls.push({ path: target.pathname, query: target.search, method: options.method || "GET", signal: options.signal, resolve });
+    });
+    return calls;
+  }
+  const answer = (w, body) => new w.Response(`<!doctype html><main data-hemx-root>${body}</main>`,
+    { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+  const far = '<p id="place" style="margin-top:3000px">place</p>';
+
+  // A link to a place on the page already shown is the browser's own
+  // fragment navigation: nothing is fetched and :target follows.
+  // It is also the latest navigation: one still on its way to another page
+  // must not arrive after it.
+  await observe("page-fragment-same", root('<div data-hemx-boost><a id="jump" href="#place">Jump</a><a id="other" href="/other">Other</a></div>' +
+    `<div data-hemx-slot="content"><p id="text">one</p></div>${far}`), async (w, d) => {
+    const prevented = [];
+    w.addEventListener("click", (event) => prevented.push(event.defaultPrevented));
+    let navigated = 0;
+    d.addEventListener("hemx:navigated", () => navigated++);
+    d.querySelector("#other").click();
+    await waitFor(() => w.calls.length === 1, "held navigation");
+    d.querySelector("#jump").click();
+    await waitFor(() => w.location.hash === "#place" && w.scrollY > 0, "native fragment navigation");
+    const superseded = w.calls[0].signal.aborted;
+    w.calls[0].resolve(answer(w, '<div data-hemx-slot="content"><p id="text">other</p></div>'));
+    await pause(100); // A refetch, or the superseded page, would arrive in this window.
+    return { prevented, target: d.querySelector(":target")?.id ?? null, path: w.location.pathname,
+      requests: w.calls.map((call) => call.path), superseded, text: d.querySelector("#text").textContent,
+      navigated, diagnostics: w.observed.diagnostics };
+  }, "0", (w) => { w.calls = hold(w); });
+
+  // A boosted link to a place on another page arrives there as a page load
+  // would, and the entry it made still refetches on the way back and forth.
+  await observe("page-fragment-other", root('<a id="go" href="/page-two#place" data-hemx-boost>Go</a><div data-hemx-slot="content"><p id="text">one</p></div>'), async (w, d) => {
+    const navigated = [];
+    d.addEventListener("hemx:navigated", (event) => {
+      const url = new URL(event.detail.url);
+      navigated.push({ owner: event.target === d.querySelector("main"), to: url.pathname + url.hash });
+    });
+    const length = w.history.length;
+    d.querySelector("#go").click();
+    await waitFor(() => w.location.pathname === "/page-two" && w.location.hash === "#place" && navigated.length === 1 && w.scrollY > 0, "navigation to a place");
+    const arrived = { target: d.querySelector(":target")?.id ?? null, text: d.querySelector("#text").textContent,
+      historyDelta: w.history.length - length, marked: w.history.state?.hemx === true };
+    w.history.back();
+    await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched" && navigated.length === 2, "way back");
+    w.history.forward();
+    await waitFor(() => w.location.pathname === "/page-two" && d.querySelector("#text").textContent === "two" && navigated.length === 3, "way forth");
+    return { arrived, navigated, requests: w.pageRequests, diagnostics: w.observed.diagnostics };
+  }, "0", (w) => {
+    w.pageRequests = [];
+    w.fetch = async (url) => {
+      const path = new URL(url, w.location.href).pathname;
+      w.pageRequests.push(path);
+      return answer(w, `<div data-hemx-slot="content">${path === "/page-two" ? `<p id="text">two</p>${far}` : '<p id="text">one, refetched</p>'}</div>`);
+    };
+  });
+
+  // Requests belong to the page that started them. The next page keeps the
+  // asking form's element (same id), so only cancelling tells the answers apart.
+  const paged = (text, action) => `<div data-hemx-resource="4"><form id="poll" method="post" action="${action}" data-hemx-action="7"><button id="ask">Ask</button></form>` +
+    `<button id="late" type="button" data-hemx-action="9" data-hemx-debounce="80ms">Late</button><p id="text" data-hemx-resource="6">${text}</p></div>`;
+  await observe("page-leave-cancels", root('<a id="go" href="/page-two" data-hemx-boost>Go</a>' +
+    '<form id="shell" method="post" action="/shell" data-hemx-action="8"><button id="keep">Keep</button></form><p id="note" data-hemx-resource="5">shell</p>' +
+    paged("one", "/poll")), async (w, d) => {
+    const call = (path) => w.calls.find((candidate) => candidate.path === path);
+    const poll = d.querySelector("#poll");
+    d.querySelector("#ask").click();
+    d.querySelector("#keep").click();
+    d.querySelector("#late").click();
+    await waitFor(() => call("/poll") && call("/shell"), "held requests");
+    d.querySelector("#go").click();
+    await waitFor(() => call("/page-two"), "navigation request");
+    call("/page-two").resolve(answer(w, paged("two", "/other")));
+    await waitFor(() => w.location.pathname === "/page-two" && d.querySelector("#text").textContent === "two", "navigation");
+    const kept = d.querySelector("#poll") === poll;
+    const aborted = { poll: call("/poll").signal.aborted, shell: call("/shell").signal.aborted };
+    // Let the cancelled transport answer anyway: none of it may reach the page.
+    call("/poll").resolve(answer(w, '<p id="text" data-hemx-resource="6">stale</p>'));
+    call("/shell").resolve(answer(w, '<p id="note" data-hemx-resource="5">kept</p>'));
+    await waitFor(() => d.querySelector("#note").textContent === "kept", "the shell's answer");
+    await pause(200); // The debounced send would start in this window.
+    return { kept, aborted, text: d.querySelector("#text").textContent,
+      posts: w.calls.filter((candidate) => candidate.method === "POST").map((candidate) => candidate.path),
+      busy: d.querySelectorAll("[aria-busy]").length, diagnostics: w.observed.diagnostics };
+  }, "0", (w) => { w.calls = hold(w); });
+
+  // An error names the form or link whose request, or whose answer, failed.
+  await observe("error-source", root('<form id="f" method="post" action="/fail" data-hemx-action="7"><button>F</button></form>' +
+    '<form id="g" method="post" action="/garbled" data-hemx-action="8"><button>G</button></form>' +
+    '<a id="go" href="/gone" data-hemx-boost>Go</a><p data-hemx-error hidden></p>'), async (w, d) => {
+    const errors = [];
+    // A missing `source` is not the same as the null that says nobody asked.
+    d.addEventListener("hemx:error", (event) => errors.push({ code: event.detail.code,
+      source: event.detail.source === null ? null : event.detail.source instanceof w.Element ? event.detail.source.id : "missing" }));
+    // An application's batch applied from a listener, while g's answer is
+    // being applied, is still nobody's request.
+    let nested = false;
+    d.addEventListener("hemx:error", () => {
+      if (errors.length !== 2 || nested) return;
+      nested = true;
+      w.hemx.applyBatch(new w.Uint8Array([0]).buffer, d.querySelector("main"));
+    });
+    d.querySelector("#f button").click();
+    await waitFor(() => errors.length === 1, "failed request");
+    d.querySelector("#g button").click();
+    await waitFor(() => errors.length === 3, "failed answer and the batch applied meanwhile");
+    w.hemx.applyBatch(new w.Uint8Array([0]).buffer, d.querySelector("main"));
+    d.querySelector("#go").click();
+    await waitFor(() => errors.length === 5, "failed navigation");
+    await pause(50);
+    return errors;
+  }, "0", (w) => {
+    w.fetch = async (url) => {
+      const path = new URL(url, w.location.href).pathname;
+      if (path === "/fail") return new w.Response("no", { status: 500 });
+      if (path === "/garbled") return new w.Response(new w.Uint8Array([0]), { headers: { "Content-Type": "application/hemx", "X-Hemx-Fingerprint": "0" } });
+      throw new w.TypeError("controlled network failure");
+    };
+  });
+
+  // What was typed while a request was on its way is newer than a response
+  // that renders what the request submitted; a response that renders something
+  // else is the server's word.
+  const controls = (q, note, flag, pick, radio) => '<div data-hemx-resource="4"><form id="search" action="/search" data-hemx-boost data-hemx-history="replace">' +
+    `<input id="q" name="q" value="${q}"><textarea id="note" name="note">${note}</textarea>` +
+    `<input id="flag" type="checkbox" name="flag"${flag ? " checked" : ""}>` +
+    `<select id="pick" name="pick"><option value="a"${pick === "a" ? " selected" : ""}>A</option><option value="b"${pick === "b" ? " selected" : ""}>B</option></select>` +
+    `<input id="rx" type="radio" name="r" value="x"${radio === "x" ? " checked" : ""}><input id="ry" type="radio" name="r" value="y"${radio === "y" ? " checked" : ""}>` +
+    '<button id="go">Go</button></form></div>';
+  for (const [name, q, note] of [["control-echo", "ab", "n1"], ["control-server", "AB", "N1"]]) {
+    await observe(name, root(controls("", "", false, "a", "x")), async (w, d) => {
+      const field = (id) => d.querySelector(`#${id}`);
+      // What was submitted is what the controls held when they were
+      // serialized, whatever a formdata listener does to them afterwards.
+      d.querySelector("#search").addEventListener("formdata", () => { field("q").value = "changed by a listener"; });
+      field("q").value = "ab";
+      field("note").value = "n1";
+      field("flag").checked = true;
+      field("pick").value = "b";
+      field("ry").checked = true;
+      field("go").click();
+      await waitFor(() => w.calls.length === 1, "search request");
+      const sent = w.calls[0].query;
+      field("q").value = "abc";
+      field("q").setSelectionRange(1, 1);
+      field("note").value = "n12";
+      field("flag").checked = false;
+      field("pick").value = "a";
+      field("rx").checked = true;
+      const input = field("q");
+      w.calls[0].resolve(answer(w, controls(q, note, true, "b", "y")));
+      await waitFor(() => w.location.pathname === "/search", "search answer");
+      return { sent, same: field("q") === input, q: field("q").value, caret: field("q").selectionStart, note: field("note").value,
+        flag: field("flag").checked, pick: field("pick").value, radio: field("rx").checked ? "x" : field("ry").checked ? "y" : null,
+        defaults: { q: field("q").defaultValue, note: field("note").defaultValue, flag: field("flag").defaultChecked },
+        diagnostics: w.observed.diagnostics };
+    }, "0", (w) => { w.calls = hold(w); });
+  }
+
+  // A search that follows typing: the answer for what was sent first neither
+  // takes back what was typed since nor cancels the send that is due for it.
+  const search = (q) => '<div data-hemx-resource="4"><form id="search" action="/search" data-hemx-boost data-hemx-history="replace" ' +
+    `data-hemx-on="input submit" data-hemx-debounce="60ms"><input id="q" name="q" value="${q}"></form><p id="results">${q}</p></div>`;
+  await observe("search-follows-typing", root(search("")), async (w, d) => {
+    const type = (text) => {
+      d.querySelector("#q").value = text;
+      d.querySelector("#q").dispatchEvent(new w.Event("input", { bubbles: true }));
+    };
+    const length = w.history.length;
+    type("ab");
+    await waitFor(() => w.calls.length === 1, "first search");
+    type("abc"); // Its send is due once the debounce has passed.
+    w.calls[0].resolve(answer(w, search("ab")));
+    await waitFor(() => d.querySelector("#results").textContent === "ab", "first answer");
+    const between = d.querySelector("#q").value;
+    await waitFor(() => w.calls.length === 2, "the search for what was typed meanwhile");
+    w.calls[1].resolve(answer(w, search("abc")));
+    await waitFor(() => d.querySelector("#results").textContent === "abc", "second answer");
+    return { between, queries: w.calls.map((call) => call.query), q: d.querySelector("#q").value,
+      url: w.location.pathname + w.location.search, historyDelta: w.history.length - length, diagnostics: w.observed.diagnostics };
+  }, "0", (w) => { w.calls = hold(w); });
+
+  // A form that names `change` is sent when a choice changes, with its current
+  // controls and without the browser's submission (validation, submit event).
+  await observe("form-on-change", root('<form id="bell" method="post" action="/notify" data-hemx-action="7" data-hemx-on="change submit">' +
+    '<input id="all" type="radio" name="level" value="all"><input id="none" type="radio" name="level" value="none"><input name="note" required></form>'), async (w, d) => {
+    let submits = 0;
+    d.addEventListener("submit", () => submits++);
+    d.querySelector("#none").click();
+    await waitFor(() => w.observed.requests.length === 1, "request on change");
+    await pause(50);
+    const request = w.observed.requests[0];
+    return { submits, requests: w.observed.requests.length, method: request.method,
+      path: new URL(request.url).pathname, entries: request.entries, diagnostics: w.observed.diagnostics };
+  });
+
+  // A resource rendered more than once in a scope (one form per action of a
+  // row) names no single node: a morph pairs such nodes by position. A
+  // repeated id still identifies nothing and is refused.
+  const twins = (second) => '<section data-hemx-resource="1"><form class="one" data-hemx-resource="3"><input name="a" value="1"></form>' +
+    `<form class="two" data-hemx-resource="3"><input name="a" value="${second}"></form></section>`;
+  await observe("morph-repeated-resource", root(twins("2")), (w, d) => {
+    const main = d.querySelector("main");
+    const before = Array.from(d.querySelectorAll("form"));
+    const accepted = w.hemx.applyHtml(twins("2x"), main);
+    const after = Array.from(d.querySelectorAll("form"));
+    const refused = w.hemx.applyHtml('<section data-hemx-resource="1"><p id="twin">a</p><p id="twin">b</p></section>', main);
+    return { accepted, same: after.length === 2 && after.every((form, index) => form === before[index]),
+      values: after.map((form) => form.querySelector("input").value), refused,
+      forms: d.querySelectorAll("form").length, diagnostics: w.observed.diagnostics.length };
+  });
+
+  // Browser code that follows server-rendered content needs no hook from
+  // Hemx: a custom element is told by the browser when a morph inserts it,
+  // changes its attributes, or removes it; a retained one is not connected again.
+  const live = (until) => `<section data-hemx-resource="1">${until === null ? "" : `<probe-live data-until="${until}"></probe-live>`}</section>`;
+  await observe("morph-custom-element", root(live(null)), (w, d) => {
+    const main = d.querySelector("main");
+    const accepted = [1, 2, null].map((until) => w.hemx.applyHtml(live(until), main));
+    return { accepted, log: w.liveLog, diagnostics: w.observed.diagnostics.length };
+  }, "0", (w) => {
+    w.liveLog = [];
+    w.customElements.define("probe-live", class extends w.HTMLElement {
+      static observedAttributes = ["data-until"];
+      connectedCallback() { w.liveLog.push("connected"); }
+      disconnectedCallback() { w.liveLog.push("disconnected"); }
+      attributeChangedCallback(name, old, value) { w.liveLog.push(`until:${value}`); }
+    });
+  });
+}

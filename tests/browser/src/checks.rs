@@ -296,13 +296,37 @@ pub fn assert_report(report: &Value, origin: &str) {
         assert_eq!(observed["focused"], true);
         assert_eq!(observed["value"], "unsent edit");
         assert_eq!(observed["diagnostics"], 0);
-        // A delta that must move a row holding focus, a selection or media
-        // changes nothing at all.
+        // Rows and deltas reach it the same way: the row holding focus, a
+        // selection or media is never reinserted, the rows around it are.
         for name in [
             "delta-move-focused",
             "delta-move-selected",
             "delta-move-selectednode",
             "delta-move-media",
+            "rows-move-focused",
+        ] {
+            let observed = case(report, &mut checked, name);
+            assert_eq!(observed["accepted"], true, "{name}");
+            assert_eq!(observed["ids"], json!(["b", "c", "a"]), "{name}");
+            assert_eq!(observed["same"], true, "{name}");
+            assert_eq!(
+                observed["rowMoved"], false,
+                "{name}: the row holding state is never taken out"
+            );
+            assert_eq!(observed["diagnostics"], 0, "{name}");
+            if name.contains("selected") {
+                assert_eq!(observed["selected"], true, "{name}");
+            }
+            if name.ends_with("focused") {
+                assert_eq!(observed["focused"], true, "{name}");
+                assert_eq!(observed["value"], "unsent edit", "{name}");
+            }
+        }
+        // Two rows that both hold state and would have to pass each other
+        // cannot be ordered without losing some of it: nothing changes at all.
+        for name in [
+            "delta-move-blocked",
+            "rows-move-blocked",
             "morph-move-stateful",
         ] {
             let observed = case(report, &mut checked, name);
@@ -371,23 +395,14 @@ pub fn assert_report(report: &Value, origin: &str) {
             assert_eq!(observed["value"], "unsent edit");
             assert_eq!(observed["selection"], json!([2, 5, "backward"]));
             // "native" uses whatever the browser offers: Safari has no
-            // `moveBefore` yet, so there the native case must also refuse.
-            if mode == "unavailable" || observed["capability"] == "undefined" {
+            // `moveBefore` yet. Either way the focused row ends up last with
+            // its focus and selection: moved natively, or left in place while
+            // the rows that followed it are reinserted before it.
+            if mode == "unavailable" {
                 assert_eq!(observed["capability"], "undefined");
-                assert_eq!(observed["moved"], false);
-                assert_eq!(observed["mutations"], 0);
-                assert_eq!(
-                    observed["diagnostics"]
-                        .as_array()
-                        .expect("diagnostics")
-                        .len(),
-                    1
-                );
-            } else {
-                assert_eq!(observed["capability"], "function");
-                assert_eq!(observed["moved"], true);
-                assert_eq!(observed["diagnostics"], json!([]));
             }
+            assert_eq!(observed["moved"], true, "Move {mode}");
+            assert_eq!(observed["diagnostics"], json!([]), "Move {mode}");
         }
     });
     check_group("native control reconciliation", &mut failures, || {
@@ -774,6 +789,9 @@ pub fn assert_report(report: &Value, origin: &str) {
     });
     check_group("publication review regressions", &mut failures, || {
         crate::review_checks::assert_review(report, &mut checked);
+    });
+    check_group("pages, places and answers", &mut failures, || {
+        crate::page_checks::assert_pages(report, &mut checked);
     });
     check_group("report coverage", &mut failures, || {
         let actual: BTreeSet<_> = report.as_object().unwrap().keys().cloned().collect();

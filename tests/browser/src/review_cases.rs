@@ -101,18 +101,21 @@ pub fn cases() -> Value {
         ("media", "<audio></audio>"),
         ("dialog", "<dialog open>open</dialog>"),
     ] {
-        let markup = format!("<li data-hemx-key=\"a\">changed{content}</li>");
+        // Rows a and c both come to hold state and would have to pass each
+        // other, which no reinsertion of the row between them can avoid.
+        let a = format!("<li data-hemx-key=\"a\">changed{content}</li>");
+        let c = format!("<li data-hemx-key=\"c\">changed{content}</li>");
         for is_delta in [false, true] {
             let op = if is_delta {
                 delta(
                     1,
                     &["a", "b", "c"],
-                    &["b", "c", "a"],
-                    vec![place("a")],
-                    &[("a", &markup)],
+                    &["c", "b", "a"],
+                    vec![place("b"), place("a")],
+                    &[("a", &a), ("c", &c)],
                 )
             } else {
-                rows(1, &["b", "c", "a"], &[("a", &markup)])
+                rows(1, &["c", "b", "a"], &[("a", &a), ("c", &c)])
             };
             movement.push(json!({"name":format!("{}-{kind}", if is_delta {"delta"} else {"rows"}), "wire":encode(op)}));
         }

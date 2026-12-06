@@ -2,9 +2,11 @@
 
 ## Where things belong
 
-- `hemx-core`: effects, typed resources and wire encoding.
+- `hemx-core`: effects, typed resources, wire encoding and the transport-neutral
+  interaction protocol (`hemx_core::interaction`).
 - `hemx-build` / `hemx-derive`: template inspection, generated resources and macros.
-- `hemx-js`: browser runtime; `hemx-axum`: HTTP and SSE integration.
+- `hemx-js`: browser runtime and its typed script path; `hemx-axum`: HTTP and SSE
+  integration for Axum, which takes every protocol rule from the core.
 - `hemx`: application facade; `hemx-test`: public testing helpers.
 
 Keep application state, routing, authentication, persistence and styling outside

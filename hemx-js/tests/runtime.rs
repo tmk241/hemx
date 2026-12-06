@@ -39,3 +39,15 @@ fn runtime_ships_typescript_definitions_for_the_public_api() {
         assert!(source.contains(member), "missing {member}");
     }
 }
+
+#[test]
+fn the_runtime_script_is_a_typed_script_source_without_an_adapter() {
+    // Hemplate accepts only a `ResourceValue` in `<script src>`.
+    fn script_source<T: hemplate_runtime::ResourceValue + std::fmt::Display>(value: T) -> String {
+        value.to_string()
+    }
+    assert_eq!(
+        script_source(hemx_js::RuntimeScript),
+        hemx_js::RUNTIME_JS_PATH
+    );
+}
