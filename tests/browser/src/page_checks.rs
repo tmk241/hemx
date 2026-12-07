@@ -94,6 +94,13 @@ pub fn assert_pages(report: &Value, checked: &mut BTreeSet<String>) {
         "the navigating form's next send continues its navigation"
     );
 
+    let observed = case(report, checked, "polling-while-hidden");
+    assert_eq!(
+        observed,
+        &json!({"whileHidden": true, "sentOnReturn": 0, "diagnostics": []}),
+        "polling neither pauses for a hidden document nor sends for its return"
+    );
+
     let observed = case(report, checked, "form-on-change");
     assert_eq!(
         observed,

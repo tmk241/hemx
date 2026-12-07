@@ -121,11 +121,11 @@ them, rebuild templates, server and runtime together.
 ```toml
 [dependencies]
 hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
-hemx = "0.9.0"
-hemx-axum = "0.9.0"
+hemx = "0.9.1"
+hemx-axum = "0.9.1"
 
 [build-dependencies]
-hemx-build = "0.9.0"
+hemx-build = "0.9.1"
 ```
 
 ## Changes in 0.9
@@ -173,6 +173,10 @@ Since 0.8.0:
 - **Documented:** triggers and request policy (`data-hemx-on`, debounce,
   polling, pending state), forms that save on `change`, custom elements as the
   lifecycle of browser-owned elements, and components shared between crates.
+
+0.9.1 changes no behavior. It documents that `data-hemx-every` does not
+depend on the tab being visible, shows how an application polls only while
+its page is looked at, and covers that with a browser check.
 
 Hemx and Hemplate crates must come from the same release; there is no
 compatibility across releases.

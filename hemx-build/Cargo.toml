@@ -16,7 +16,7 @@ path = "src/lib.rs"
 [dependencies]
 hemplate-fmt = { version = "0.6.0" }
 hemplate-core = { version = "0.6.0", features = ["surface"] }
-hemx-core = { version = "=0.9.0", path = "../hemx-core" }
+hemx-core = { version = "=0.9.1", path = "../hemx-core" }
 quote = "1"
 syn = { version = "2", features = ["full"] }
 

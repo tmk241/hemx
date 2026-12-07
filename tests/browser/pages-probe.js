@@ -189,6 +189,24 @@ async function observePageCases({ observe, root, waitFor, pause }) {
       url: w.location.pathname + w.location.search, historyDelta: w.history.length - length, diagnostics: w.observed.diagnostics };
   }, "0", (w) => { w.calls = hold(w); });
 
+  // Polling does not depend on the document being looked at. A page script
+  // cannot really hide a tab, so this reports the hidden state to the runtime
+  // (property and event) and observes what the runtime does with it; browser
+  // timer throttling in real background tabs is the browser's own.
+  await observe("polling-while-hidden", root('<form id="poll" method="post" action="/poll" data-hemx-action="7" data-hemx-every="40ms" data-hemx-policy="latest"></form>'), async (w, d) => {
+    let visibility = "hidden";
+    Object.defineProperty(d, "visibilityState", { configurable: true, get: () => visibility });
+    Object.defineProperty(d, "hidden", { configurable: true, get: () => visibility === "hidden" });
+    d.dispatchEvent(new w.Event("visibilitychange"));
+    const before = w.observed.requests.length;
+    await waitFor(() => w.observed.requests.length >= before + 3, "polls while hidden");
+    const whileHidden = w.observed.requests.length - before;
+    visibility = "visible";
+    const atReturn = w.observed.requests.length;
+    d.dispatchEvent(new w.Event("visibilitychange"));
+    return { whileHidden: whileHidden >= 3, sentOnReturn: w.observed.requests.length - atReturn, diagnostics: w.observed.diagnostics };
+  });
+
   // A form that names `change` is sent when a choice changes, with its current
   // controls and without the browser's submission (validation, submit event).
   await observe("form-on-change", root('<form id="bell" method="post" action="/notify" data-hemx-action="7" data-hemx-on="change submit">' +

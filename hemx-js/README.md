@@ -383,6 +383,29 @@ class named by `data-hemx-pending-class`; every `[data-hemx-indicator]` of the
 root is shown; `data-hemx-disable-while-pending` disables the form's controls.
 All are restored when the request ends, also through a morph in between.
 
+**Polling does not look at the tab.** `data-hemx-every` keeps sending while
+the document is hidden, as far as the browser lets timers run there (browsers
+slow them down and may suspend the page), and sends nothing extra when the tab
+is shown again. A title badge, a notification or a lease may depend on that.
+Whether a page should ask only while someone looks at it is the application's
+decision; its script then sends the generated form itself, and everything else
+stays Hemx's (the build check, the deadline, cancellation when the page is
+left, and with `latest` only the newest answer):
+
+```html
+<form id="inbox" method="post" action="/inbox" hidden
+      data-hemx-form="inbox" data-hemx-handle="refresh" data-hemx-policy="latest"></form>
+```
+
+```js
+const inbox = document.getElementById("inbox");
+const ask = () => { if (document.visibilityState === "visible") inbox.requestSubmit(); };
+document.addEventListener("visibilitychange", ask);
+setInterval(ask, 15_000);
+```
+
+For updates the server decides to send, use `data-hemx-sse` instead of a poll.
+
 **A form is one request unit.** A form sent on `submit` goes through the
 browser's submission: constraint validation, `submit` listeners, one
 `FormData`. A form with `data-hemx-on="change"` (or `input`) is sent on that
