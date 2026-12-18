@@ -23,8 +23,8 @@ Firefox, Chromium and WebKit (for example Playwright's Safari engine); by hand,
 headless:
 `firefox --headless --no-remote --profile "$(mktemp -d)" URL` or
 `chromium --headless=new --user-data-dir="$(mktemp -d)" URL`.
-Without native `moveBefore` (Safari today) the positive movement case checks
-the refusal path instead, so run a browser that has it to cover both.
+Without native `moveBefore` (Safari today) rows are reinserted around the one
+that holds state, so run a browser that has it to cover native movement too.
 Hemx takes a submission over at its submit event and serializes it exactly
 once, so the form cases assert one `formdata` event per serialization and that
 no navigation starts. Once the browser requests its cases, the suite has a separate
@@ -70,7 +70,7 @@ in a comment and tests the runtime's handling, not the browser's gesture.
 Observations live in `probe.js` and the topic modules it loads
 (`runtime-probe.js`, `forms-probe.js`, `wire-probe.js`, `native-forms.js`,
 `lifecycle-probe.js`, `streams-probe.js`, `errors-probe.js`, `timeouts-probe.js`,
-`pages-probe.js`). Rust assertions live in
+`pages-probe.js`, `arrival-probe.js`). Rust assertions live in
 `src/checks.rs` and its `*_checks.rs` modules; wire producers live in
 `src/lib.rs` and its `*_cases.rs` modules. Wait for observable asynchronous
 completion; a single zero-delay timer does not establish that a streamed

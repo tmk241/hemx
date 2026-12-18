@@ -21,8 +21,8 @@ harness = false
 default = []
 
 [dependencies]
-hemx-core = { version = "=0.9.1", path = "../hemx-core" }
-hemx-derive = { version = "=0.9.1", path = "../hemx-derive" }
+hemx-core = { version = "=0.10.0", path = "../hemx-core" }
+hemx-derive = { version = "=0.10.0", path = "../hemx-derive" }
 
 [dev-dependencies]
 # Only the rendering benchmark renders a Hemplate view.

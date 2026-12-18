@@ -49,7 +49,7 @@ async function observePageCases({ observe, root, waitFor, pause }) {
     d.querySelector("#go").click();
     await waitFor(() => w.location.pathname === "/page-two" && w.location.hash === "#place" && navigated.length === 1 && w.scrollY > 0, "navigation to a place");
     const arrived = { target: d.querySelector(":target")?.id ?? null, text: d.querySelector("#text").textContent,
-      historyDelta: w.history.length - length, marked: w.history.state?.hemx === true };
+      historyDelta: w.history.length - length, marked: typeof w.history.state?.hemx?.entry === "string" };
     w.history.back();
     await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched" && navigated.length === 2, "way back");
     w.history.forward();

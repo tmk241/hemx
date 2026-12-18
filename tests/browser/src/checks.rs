@@ -793,6 +793,9 @@ pub fn assert_report(report: &Value, origin: &str) {
     check_group("pages, places and answers", &mut failures, || {
         crate::page_checks::assert_pages(report, &mut checked);
     });
+    check_group("how a page arrives", &mut failures, || {
+        crate::arrival_checks::assert_arrival(report, &mut checked);
+    });
     check_group("report coverage", &mut failures, || {
         let actual: BTreeSet<_> = report.as_object().unwrap().keys().cloned().collect();
         assert_eq!(

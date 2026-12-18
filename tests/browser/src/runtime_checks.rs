@@ -127,7 +127,7 @@ pub fn assert_runtime(report: &Value, checked: &mut BTreeSet<String>, origin: &s
     let observed = case(report, checked, "runtime-nav-unbuilt");
     assert_eq!(
         observed,
-        &json!({"unloading": true, "text": "mine", "requests": ["/not-hemx"]})
+        &json!({"unloading": true, "text": "mine", "requests": ["/not-hemx"], "landed": "/not-hemx"})
     );
     for slow in ["html", "body", "empty", "unbuilt"] {
         let observed = case(report, checked, &format!("runtime-nav-supersede-{slow}"));
@@ -142,9 +142,20 @@ pub fn assert_runtime(report: &Value, checked: &mut BTreeSet<String>, origin: &s
     // The refetch happened (the probe waited for it). Where the engine keeps the
     // first entry's state, the application's keys survive next to the mark.
     if observed["keepsFirstEntryState"] == true {
+        // The mark is one key; it names its root and, by a random token, its entry.
+        let state = &observed["state"];
+        assert_eq!(state["app"], 1);
+        assert_eq!(state["hemx"]["root"], json!({"name": ""}));
+        assert!(
+            state["hemx"]["entry"]
+                .as_str()
+                .is_some_and(|entry| !entry.is_empty()),
+            "{observed}"
+        );
         assert_eq!(
-            observed["state"],
-            json!({"app": 1, "hemx": true, "root": {"name": ""}})
+            state.as_object().map(|state| state.len()),
+            Some(2),
+            "{observed}"
         );
     }
     assert_eq!(observed["diagnostics"], json!([]));
@@ -157,10 +168,7 @@ pub fn assert_runtime(report: &Value, checked: &mut BTreeSet<String>, origin: &s
     assert_eq!(observed, &json!({"requests": 1, "diagnostics": []}));
     let observed = case(report, checked, "runtime-popstate-root");
     assert_eq!(observed["first"], "first");
-    assert_eq!(
-        observed["state"],
-        json!({"hemx": true, "root": {"id": "second"}})
-    );
+    assert_eq!(observed["state"]["hemx"]["root"], json!({"id": "second"}));
     assert_eq!(observed["requests"], json!(["/second-two", "/frame"]));
     assert_eq!(observed["diagnostics"], json!([]));
 }

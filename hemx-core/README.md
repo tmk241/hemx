@@ -51,7 +51,7 @@ submission is answered in five steps:
 use hemx::interaction::{self, RequestSite, Submission};
 
 // 1. Refuse requests the browser marks as coming from another site (403).
-if !interaction::admits(&RequestSite { sec_fetch_site, origins: &origins, host }, false) {
+if !interaction::admits(&RequestSite::Http { sec_fetch_site, origins: &origins, host }, false) {
     return forbidden();
 }
 // 2. Read the form fields; files stay with the adapter (400 on error).
@@ -74,6 +74,27 @@ if interaction::accepts_effects([accept]) {
     see_other(interaction::native_location(&batch, "/")?)
 }
 ```
+
+
+A service worker answers step 1 differently. The browser adds `Sec-Fetch-Site`
+and `Origin` only on the way to the network, after the worker, so its
+`fetch` event shows neither (measured in Firefox and WebKit; Chromium shows
+`Origin` on a navigating POST only). Read as an HTTP request, every request
+would pass. What the worker does know is the request's mode: a request that
+is no navigation was made by a page the worker controls, a page of its own
+origin, while a form that navigates to it may come from any site:
+
+```rust,ignore
+let navigation = request.mode() == web_sys::RequestMode::Navigate;
+if !interaction::admits(&RequestSite::ServiceWorker { navigation }, false) {
+    return forbidden();
+}
+```
+
+An application served by a service worker therefore sends its actions
+enhanced, as requests of its page; a generated form that navigates to the
+worker changes nothing. A plain link or GET form may navigate there as ever:
+the check guards actions, not pages.
 
 Pages carry `FINGERPRINT_HEADER` with their `Html::build()` too; a partial page
 (request header `PARTIAL_HEADER: 1`) may add `TITLE_HEADER`. The runtime script

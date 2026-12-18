@@ -114,69 +114,49 @@ browser runtime; the template includes it through the typed `RuntimeScript`.
 
 Every Hemx package (`hemx`, `hemx-core`, `hemx-derive`, `hemx-build`, `hemx-js`,
 `hemx-axum`, `hemx-test`) is released under one version and pins the others
-exactly, so generated code, browser runtime and adapter always agree. Hemx 0.9
+exactly, so generated code, browser runtime and adapter always agree. Hemx 0.10
 uses Hemplate 0.6. There is no compatibility across releases: update all of
 them, rebuild templates, server and runtime together.
 
 ```toml
 [dependencies]
 hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
-hemx = "0.9.1"
-hemx-axum = "0.9.1"
+hemx = "0.10.0"
+hemx-axum = "0.10.0"
 
 [build-dependencies]
-hemx-build = "0.9.1"
+hemx-build = "0.10.0"
 ```
 
-## Changes in 0.9
+## Changes in 0.10
 
-Since 0.8.0:
+Since 0.9.1:
 
-- **Other transports.** `hemx::interaction` (`hemx_core::interaction`) holds
-  the interaction protocol without any transport or `std`: `Submission` (the
-  reserved `__h`/`__b` fields, `require_build`, typed `decode`),
-  `accepts_effects`, the cross-site rule `admits`, `native_location`, and the
-  header, field and media-type names. A Worker or service-worker adapter wraps
-  it in a few lines; `hemx-axum` uses the same functions. `RuntimeScript`, the
-  typed `<script src>` value, moved to `hemx-js` (still re-exported by
-  `hemx-axum`).
-- **Places.** A boosted link to a place on the page already shown
-  (`href="#m5"`) is the browser's own fragment navigation. A partial navigation
-  to another page with a fragment ends in the browser's fragment navigation, so
-  it scrolls and `:target` matches.
-- **`hemx:navigated`.** A root emits it, with `detail.url`, after every
-  partial navigation and history refetch it applied.
-- **Requests belong to their page.** A partial navigation to another page
-  cancels the requests, queued requests and debounced sends started inside the
-  content it replaces; a late answer never lands on the next page.
-- **`hemx:error` names its source.** `detail.source` is the form, trigger or
-  link whose request or answer failed, `null` for streams and `applyBatch`.
-- **Typing while a request is out.** A response that renders exactly what its
-  own request submitted no longer takes back what was entered since; a GET
-  form sent on `input` can follow typing.
-- **Rows without `moveBefore` (Safari).** For `Rows` and `RowsDelta`, a row
-  holding focus, a selection, media or an open dialog stays in place and the
-  rows around it move; only two such rows that must pass each other fail the
-  change. A morph that reorders a slot's children still refuses to move such
-  a node.
-- **Repeated resources.** A form or slot rendered more than once in one scope
-  no longer fails a morph of the slot or row around it, including boosted
-  navigation. Addressing it stays ambiguous: by an effect, or as the outermost
-  resource of a page update.
-- **Renamed, without aliases:** the `hemx_axum::HEMX_*` protocol constants are
-  `PARTIAL_HEADER`, `FINGERPRINT_HEADER`, `TITLE_HEADER`, `TOKEN_HEADER`,
-  `LEDGER_HEADER`, `CONTENT_TYPE`, `HANDLE_FIELD`, `BUILD_FIELD`, `SSE_EVENT`
-  and `SSE_END_EVENT` (defined in `hemx::interaction`, re-exported by
-  `hemx-axum`; `HEMX_RUNTIME_CONTENT_TYPE` keeps its name).
-  `InteractionForm::handle_id` is a method, and `InteractionForm::submission()`
-  gives the protocol view.
-- **Documented:** triggers and request policy (`data-hemx-on`, debounce,
-  polling, pending state), forms that save on `change`, custom elements as the
-  lifecycle of browser-owned elements, and components shared between crates.
+- **How a page arrives.** A partial navigation to another page shows it from
+  its top and gives the focus to its `autofocus` element, as a loaded page
+  does; a form that navigates while it holds the focus, such as a search
+  following typing, stays as it stands. A page reached through history
+  returns to where its window stood when it was left, also when the page
+  shown in between was shorter.
+- **Islands in links and triggers.** A press inside an island that activates
+  nothing there counts for the boosted link or generated trigger around it,
+  as it does for the browser; before, the link was followed by a full page
+  load. A press on interactive content of the island stays the island's, and
+  its code keeps any other press with `preventDefault()`.
+- **Navigation without `moveBefore` (Safari).** A navigation to another page
+  no longer fails when a node that holds the focus, a selection or playing
+  media has to move: the node is put in again without that state. Updates of
+  the page shown still refuse to lose it.
+- **Service workers.** `hemx::interaction::RequestSite` is now an enum:
+  `RequestSite::Http { sec_fetch_site, origins, host }` for a server, and
+  `RequestSite::ServiceWorker { navigation }` for a service worker, which
+  sees neither `Sec-Fetch-Site` nor `Origin` and may admit only requests that
+  are no navigation. Read as an HTTP request, a form of another site passed
+  there.
 
-0.9.1 changes no behavior. It documents that `data-hemx-every` does not
-depend on the tab being visible, shows how an application polls only while
-its page is looked at, and covers that with a browser check.
+**Breaking:** `RequestSite` changed from a struct to that enum and has no
+`Default`; an HTTP adapter writes `RequestSite::Http { .. }`. The mark on history entries is one
+key now, `hemx: { root, entry }`, instead of `hemx: true` and `root`.
 
 Hemx and Hemplate crates must come from the same release; there is no
 compatibility across releases.

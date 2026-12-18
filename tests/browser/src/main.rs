@@ -1,3 +1,4 @@
+mod arrival_checks;
 mod checks;
 mod errors;
 mod form_checks;
@@ -87,6 +88,10 @@ async fn main() -> Result<(), Error> {
         .route("/frame", get(|| async {
             Html("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Isolated Hemx fixture</title><body></body></html>")
         }))
+        // A page no Hemx build rendered, for the fixture that must leave for it.
+        .route("/not-hemx", get(|| async {
+            Html("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Not a Hemx page</title><body></body></html>")
+        }))
         .route("/probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../probe.js"))
         }))
@@ -101,6 +106,9 @@ async fn main() -> Result<(), Error> {
         }))
         .route("/review-probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../review-probe.js"))
+        }))
+        .route("/arrival-probe.js", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../arrival-probe.js"))
         }))
         .route("/pages-probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../pages-probe.js"))

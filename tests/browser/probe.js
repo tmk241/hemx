@@ -819,6 +819,7 @@
     await observeStreamCases(helpers);
     await observeReviewCases(helpers);
     await observePageCases(helpers);
+    await observeArrivalCases(helpers);
   } catch (error) {
     results.fatal = String(error);
   } finally {

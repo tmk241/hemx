@@ -1,8 +1,9 @@
 // The correspondence and control snapshots live for one operation only. The DOM
 // remains the source of both server defaults and browser-owned control state.
 // `submitted(control)` is the state the request being answered sent for a
-// control, if its form was part of it.
-function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes, submitted) {
+// control, if its form was part of it. `leavingPage()` says that the content
+// being replaced belongs to a page that is being left.
+function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes, submitted, leavingPage) {
   const HTML = "http://www.w3.org/1999/xhtml";
   const resetForm = HTMLFormElement.prototype.reset;
   const is = (node, name) => dom.element(node) && dom.namespaceURI(node) === HTML && dom.localName(node) === name;
@@ -47,13 +48,20 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
     return nodes;
   }
 
+  // A retained node keeps what it holds (focus, a selection, playing media)
+  // only through a native move. Where there is none, a page that stays must
+  // not lose it without a word, so the update fails; a page being left owes
+  // its nodes no state, as loading the next page would not keep any, so the
+  // node is put in again and the navigation goes on.
+  const movable = (parent, node) => leavingPage() || dom.canRelocate(parent, node);
+
   function move(parent, node, reference = null) {
     if (reference !== null && dom.parentNode(reference) !== parent) fail("move reference is not a child of its destination");
     if (node === reference || (dom.parentNode(node) === parent && dom.nextSibling(node) === reference)) return;
     if (dom.contains(node, parent)) fail("move would create a cycle");
     if (dom.isConnected(node)) {
       const destinationDocument = dom.nodeType(parent) === 9 ? parent : dom.ownerDocument(parent);
-      if (!dom.isConnected(parent) || destinationDocument !== dom.ownerDocument(node) || !dom.canRelocate(parent, node)) {
+      if (!dom.isConnected(parent) || destinationDocument !== dom.ownerDocument(node) || !movable(parent, node)) {
         fail("moving a node that holds browser state requires native moveBefore in the same connected document");
       }
       dom.relocate(parent, node, reference);
@@ -226,7 +234,7 @@ function createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendi
         else {
           if (record.match && dom.isConnected(record.match.node)) {
             const destination = containers.get(parent);
-            if (!connected.get(parent) || dom.ownerDocument(record.match.node) !== dom.ownerDocument(target) || !dom.canRelocate(destination, record.match.node)) {
+            if (!connected.get(parent) || dom.ownerDocument(record.match.node) !== dom.ownerDocument(target) || !movable(destination, record.match.node)) {
               fail("relocating a node that holds browser state requires a native moveBefore destination");
             }
           }

@@ -329,7 +329,7 @@ fn check_fetch_site(request: &Request<Body>) -> Result<(), InteractionFormReject
         .map(|value| value.to_str().unwrap_or_default())
         .collect();
     let host = request_host(request);
-    let site = RequestSite {
+    let site = RequestSite::Http {
         sec_fetch_site: request
             .headers()
             .get("sec-fetch-site")

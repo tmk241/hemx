@@ -30,10 +30,13 @@ function nativeDOM() {
   const htmlFocus = HTMLElement.prototype.focus;
   const svgFocus = SVGElement.prototype.focus;
   const mathFocus = typeof MathMLElement === "undefined" ? null : MathMLElement.prototype.focus;
+  const isMath = (node) => typeof MathMLElement !== "undefined" && node instanceof MathMLElement;
+  const focusOf = (node) => node instanceof HTMLElement ? htmlFocus : node instanceof SVGElement ? svgFocus
+    : isMath(node) ? mathFocus : null;
+  dom.canFocus = (node) => typeof focusOf(node) === "function";
   dom.focus = (node, options) => {
-    const method = node instanceof HTMLElement ? htmlFocus : node instanceof SVGElement ? svgFocus : mathFocus;
-    if (typeof method !== "function") throw new Error("hemx target does not support native focus");
-    method.call(node, options);
+    if (!dom.canFocus(node)) throw new Error("hemx target does not support native focus");
+    focusOf(node).call(node, options);
   };
   dom.scrollIntoView = call(Element.prototype.scrollIntoView);
   dom.setHTML = setter(Element.prototype, "innerHTML");

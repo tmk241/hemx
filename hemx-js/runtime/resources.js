@@ -8,6 +8,37 @@ function createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION 
     return null;
   }
 
+  // HTML's interactive content: what a press activates by itself.
+  const INTERACTIVE = "a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], " +
+    "input:not([type=hidden]), label, object, select, summary, textarea, video[controls], " +
+    "[contenteditable]:not([contenteditable=false])";
+
+  // Where a click counts. An island's inside is the island's, and so is a
+  // press that activates something there. Any other press the browser gives
+  // to the link or button around the island, so it counts where the island
+  // stands. Returns null for a press the island keeps. Other events never
+  // leave an island: nothing around it would act on them natively.
+  function pressPlace(event, root) {
+    let place = event.target;
+    let passed = [];
+    let left = false;
+    // The path goes on to the document and the window; `root`, whose
+    // listener this is, comes before them.
+    for (const node of event.composedPath()) {
+      if (!dom.element(node)) continue;
+      // The element around the island just left, also across a shadow tree.
+      if (left) place = node;
+      left = false;
+      if (node === root || dom.has(node, ROOT)) break;
+      passed.push(node);
+      if (!dom.has(node, ISLAND)) continue;
+      if (passed.some((el) => dom.matches(el, INTERACTIVE))) return null;
+      left = true;
+      passed = [];
+    }
+    return left ? null : place;
+  }
+
   function walk(scope, visit, owned) {
     if (!scope || (owned && dom.has(scope, ISLAND) && !dom.has(scope, ROOT))) return;
     const stack = [scope];
@@ -119,6 +150,6 @@ function createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION 
     return unique(containers.length ? containers : all, `resource ${ref.resource.id}`);
   }
 
-  return { rootOf, forEachElement, forEachOwned, select, firstElement, elements, unique,
+  return { rootOf, pressPlace, forEachElement, forEachOwned, select, firstElement, elements, unique,
     attrEquals, targetFor, collectionTarget, nearestKey, collectionOwner, collectionRows, fieldTargets };
 }

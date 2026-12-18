@@ -175,7 +175,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
   // never a refetch into some other root.
   await observe("runtime-popstate-fallback", root('<p id="content">initial</p>'), async (w, d) => {
     const requests = w.fallbackRequests; // The reloaded document has a new global.
-    w.history.replaceState({ hemx: true, root: { id: "gone" } }, "");
+    w.history.replaceState({ hemx: { root: { id: "gone" }, entry: "gone" } }, "");
     w.history.pushState(null, "", "/elsewhere");
     w.history.back();
     await waitFor(() => w.document !== d && w.document.readyState === "complete", "document reload");
@@ -254,9 +254,16 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     const text = () => d.querySelector("#text")?.textContent ?? null;
     // The frame navigates away; keep what is read from it before that.
     const requests = w.unbuiltRequests;
+    // The navigation is seen through to its end: one still on its way when
+    // the fixture goes would leave the session history in either of two
+    // states for the fixtures after it.
+    let loaded = false;
+    w.frameElement.addEventListener("load", () => { loaded = true; }, { once: true });
     d.querySelector("#go").click();
     await waitFor(() => unloading, "native navigation");
-    return { unloading, text: text(), requests };
+    const before = text();
+    await waitFor(() => loaded, "the page the browser went to");
+    return { unloading, text: before, requests, landed: w.location.pathname };
   }, "0", w => {
     w.unbuiltRequests = [];
     w.fetch = async url => {

@@ -121,7 +121,7 @@ fn effects_are_chosen_only_when_named_at_least_as_strongly_as_html() {
 
 #[test]
 fn only_requests_from_the_requested_site_are_admitted() {
-    let site = |sec_fetch_site, origins, host| RequestSite {
+    let site = |sec_fetch_site, origins, host| RequestSite::Http {
         sec_fetch_site,
         origins,
         host,
@@ -179,6 +179,32 @@ fn only_requests_from_the_requested_site_are_admitted() {
             "{origins:?} -> {host:?}"
         );
     }
+}
+
+/// A service worker sees neither `Sec-Fetch-Site` nor `Origin`; as an HTTP
+/// request without them, any site's form would be admitted.
+#[test]
+fn a_service_worker_admits_only_requests_of_its_own_pages() {
+    for allow_same_site in [false, true] {
+        assert!(admits(
+            &RequestSite::ServiceWorker { navigation: false },
+            allow_same_site
+        ));
+        assert!(!admits(
+            &RequestSite::ServiceWorker { navigation: true },
+            allow_same_site
+        ));
+    }
+    // The mistake the worker's own kind of site rules out: its header-less
+    // navigation read as an HTTP request passes.
+    assert!(admits(
+        &RequestSite::Http {
+            sec_fetch_site: None,
+            origins: &[],
+            host: Some("app.example"),
+        },
+        false
+    ));
 }
 
 #[test]

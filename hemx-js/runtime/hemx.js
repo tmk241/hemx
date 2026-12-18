@@ -9,7 +9,7 @@
   const BUILD = "data-hemx-build";
   const ISLAND = "data-hemx-island";
   const dom = nativeDOM();
-  const { rootOf, forEachElement, forEachOwned, select, firstElement, attrEquals, elements, unique,
+  const { rootOf, pressPlace, forEachElement, forEachOwned, select, firstElement, attrEquals, elements, unique,
     targetFor, collectionTarget, nearestKey, fieldTargets } =
     createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION });
   // The answer being applied right now: the form or trigger that asked
@@ -22,7 +22,7 @@
     try { return apply(); } finally { answering = outer; }
   }
   const morphing = createMorpher(dom, { ROOT, ISLAND, RESOURCE, KEY }, rootOf, updatePendingAttributes,
-    (control) => answering?.sent?.get(control));
+    (control) => answering?.sent?.get(control), () => Boolean(answering?.navigation));
   const pending = new WeakMap();
   const queues = new WeakMap();
   // Admitted requests until they end, and elements with a scheduled send: a
@@ -346,8 +346,9 @@
     return error;
   }
 
-  // One random token per enhanced POST attempt; its resend reuses it.
-  function submissionToken() {
+  // An unguessable name: one per enhanced POST attempt, which its resend
+  // reuses, and one per marked history entry.
+  function randomToken() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
@@ -414,7 +415,7 @@
       const body = method === "GET" || method === "HEAD" ? undefined : requestBody(data, enctype === "multipart/form-data");
       const headers = { "X-HEMX-Partial": "1", "Accept": "application/hemx, text/html" };
       if (body instanceof URLSearchParams) headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
-      const token = !mode && method === "POST" ? submissionToken() : null;
+      const token = !mode && method === "POST" ? randomToken() : null;
       if (token) headers["X-Hemx-Token"] = token;
       const url = requestUrl(action, data, method);
       if (active && policy === "latest") {
@@ -578,19 +579,92 @@
   const pageOf = (url) => url.pathname + url.search;
   let shown = { page: pageOf(location), root: null };
 
-  // The history state that marks an entry as this root's, keeping any plain
-  // object state of the application; `null` when the state is something else
-  // that cannot carry the mark without changing it.
+  // The history state that marks an entry as the runtime's: one `hemx` key
+  // beside any plain-object state of the application, naming the root that
+  // shows the entry and the entry itself. The key is the runtime's; copied
+  // into an entry the application pushes, it would name two entries as one.
+  // `null` when the state is something else that cannot carry the mark
+  // without changing it.
   function markedState(state, root) {
-    const mark = { hemx: true, root: rootLocator(root) };
-    if (state === null || state === undefined) return mark;
-    if (typeof state === "object" && Object.getPrototypeOf(state) === Object.prototype) return { ...state, ...mark };
-    return null;
+    const given = state !== null && state !== undefined;
+    if (given && (typeof state !== "object" || Object.getPrototypeOf(state) !== Object.prototype)) return null;
+    const entry = markOf(state)?.entry ?? randomToken();
+    return { ...(given ? state : {}), hemx: { root: rootLocator(root), entry } };
+  }
+  function markOf(state) {
+    const mark = state && typeof state === "object" ? state.hemx : null;
+    return mark && typeof mark === "object" && typeof mark.entry === "string" ? mark : null;
+  }
+
+  // Where the window stood when each history entry of this document was left,
+  // by the entry's mark. A page reached again through history returns there
+  // once its content is applied: the browser restores its own record while
+  // the page being left is still shown, cut short by that page's height.
+  // Memory is enough, since an entry of another document is loaded whole and
+  // restored by the browser.
+  const places = new Map();
+  // Where the window stands, as the last scroll event saw it. A response that
+  // has just changed the page's height, or a browser that has just moved the
+  // window for a traversal, shows only in a later scroll event, so this is
+  // still the place of the page being left. Followed from the first
+  // navigation on.
+  let windowPlace = null;
+  // The marked entry whose page the window shows. None while another entry is
+  // on its way, and none once the window is seen to move under another
+  // entry: one the browser made for a place on the page, or the application
+  // for itself, whose places are not this entry's.
+  let standing = null;
+  function followWindow() {
+    if (windowPlace) return;
+    const see = () => {
+      if (standing !== null && markOf(history.state)?.entry !== standing) standing = null;
+      windowPlace = [window.scrollX, window.scrollY];
+    };
+    see();
+    window.addEventListener("scroll", see, { passive: true });
+  }
+  // Move the window at once, whatever `scroll-behavior` the page styles.
+  function scrollWindow(left, top) {
+    window.scrollTo({ left, top, behavior: "instant" });
+    windowPlace = [window.scrollX, window.scrollY];
+  }
+  // The current entry's page is shown now. Returns where its window was left,
+  // for this one arrival: a later refetch of the page shown leaves the window be.
+  function standOnEntry() {
+    standing = markOf(history.state)?.entry ?? null;
+    const place = places.get(standing);
+    places.delete(standing);
+    return place;
+  }
+  function leaveEntry() {
+    if (standing !== null) places.set(standing, windowPlace);
+    standing = null;
+  }
+
+  // Whether a navigation only carries on what its own form is being used for:
+  // a search that follows what is typed, a filter being set. The form holds
+  // the focus and stays, so this is no arrival: the window and the focus stay
+  // with the person at work in it.
+  function continuesOwnForm(asked) {
+    const form = asked?.request?.el;
+    return Boolean(form) && dom.isConnected(form) && formOwner(document.activeElement) === form;
+  }
+
+  // A page that arrives by navigation gives the focus to its first autofocus
+  // element that takes it, as a loaded page does; browsers honour the
+  // attribute only while a document loads.
+  function focusArrival(root) {
+    for (const field of select(root, "[autofocus]")) {
+      if (!dom.canFocus(field)) continue;
+      dom.focus(field);
+      if (document.activeElement === field) return;
+    }
   }
 
   // `asked` names the link or form that started the navigation, if one did.
   async function navigateUrl(href, root, mode = "replace", finishPending, signal, asked) {
     const navigation = beginNavigation(root, signal);
+    followWindow();
     try {
       const url = navigationUrl(href);
       // Another origin, or an entry being left that cannot be marked for its
@@ -610,8 +684,9 @@
       navigation.signal.throwIfAborted();
       requireUsable(response, root);
       // applyResponse checks the signal again after reading the body.
+      const another = pageOf(url) !== shown.page;
       const result = await applyResponse(response, root, finishPending, navigation.signal,
-        { ...asked, navigation: pageOf(url) !== shown.page });
+        { ...asked, navigation: another });
       if (result === "navigating") return true;
       if (!result) {
         fallbackNavigation(url.href, mode);
@@ -621,21 +696,34 @@
       const page = new URL(url.href);
       page.hash = "";
       if (mode === "push") {
-        // The entry being left must be able to return to this root as well.
+        // The entry being left must be able to return to this root as well,
+        // and to where its window stands now.
         history.replaceState(markedState(history.state, root), "");
+        standOnEntry();
+        leaveEntry();
         history.pushState(markedState(null, root), "", page.href);
       } else if (mode === "replace") {
         history.replaceState(markedState(history.state, root) ?? markedState(null, root), "", page.href);
       }
       shown = { page: pageOf(url), root };
-      if (mode !== "none" && url.href !== page.href) {
-        // Only the browser's own fragment navigation scrolls to the place,
-        // sets :target and the focus starting point, and fires hashchange.
-        // It makes this entry's state null, so the entry is marked again.
-        const state = history.state;
-        location.replace(url.href);
-        history.replaceState(state, "");
+      if (mode !== "none") {
+        // Another page arrives as a loaded page does: from its top, then at
+        // the place its URL names or with the focus where it asks for it. The
+        // page already shown stays as it stands.
+        const arrives = another && !continuesOwnForm(asked);
+        if (arrives) scrollWindow(0, 0);
+        if (url.href !== page.href) {
+          // Only the browser's own fragment navigation scrolls to the place,
+          // sets :target and the focus starting point, and fires hashchange.
+          // It makes this entry's state null, so the entry is marked again.
+          const state = history.state;
+          location.replace(url.href);
+          history.replaceState(state, "");
+        } else if (arrives) focusArrival(root);
       }
+      // Reached through history, the window returns to where this entry was left.
+      const place = standOnEntry();
+      if (mode === "none" && place) scrollWindow(...place);
       // Islands hold state for the page they were shown with; tell them when
       // the root shows another, once its history entry is in place.
       emit(root, "hemx:navigated", { url: location.href });
@@ -1358,9 +1446,13 @@
     ["click", "submit", "input", "change", "keydown", "dragstart", "dragover", "drop"].forEach((name) => {
       if (name === "submit") return; // Native submission admission is owned by forms.js.
       dom.on(root, name, (event) => {
-        if (!dom.isConnected(root) || dom.ownerDocument(root) !== document || !isBuilt(root) || event.defaultPrevented || rootOf(event.target) !== root) return;
+        if (!dom.isConnected(root) || dom.ownerDocument(root) !== document || !isBuilt(root) || event.defaultPrevented) return;
+        // A press may leave an island for the link or button around it, as
+        // it does for the browser; nothing else that happens in one is ours.
+        const target = name === "click" ? pressPlace(event, root) : event.target;
+        if (!target || rootOf(target) !== root) return;
         if (name === "dragstart") {
-          const item = closestInRoot(event.target, root, (el) => dom.has(el, "data-hemx-key"));
+          const item = closestInRoot(target, root, (el) => dom.has(el, "data-hemx-key"));
           if (item) {
             dragKeys.set(root, dom.attr(item, "data-hemx-key"));
             if (event.dataTransfer) event.dataTransfer.setData("text/plain", dom.attr(item, "data-hemx-key"));
@@ -1368,11 +1460,11 @@
           return;
         }
         if (name === "dragover") {
-          const drop = closestInRoot(event.target, root, (el) => dom.has(el, ACTION) && dom.attr(el, "data-hemx-on") === "drop");
+          const drop = closestInRoot(target, root, (el) => dom.has(el, ACTION) && dom.attr(el, "data-hemx-on") === "drop");
           if (drop) event.preventDefault();
           return;
         }
-        const nav = closestInRoot(event.target, root, (el) =>
+        const nav = closestInRoot(target, root, (el) =>
           el instanceof HTMLAnchorElement && dom.has(el, "href") && boosted(el));
         if (name === "click" && nav && sameOriginNav(event, nav)) {
           // A place on the page already shown is the browser's to go to:
@@ -1389,16 +1481,16 @@
           return;
         }
         if (name === "click") {
-          const submitter = closestInRoot(event.target, root, isSubmitter);
+          const submitter = closestInRoot(target, root, isSubmitter);
           if (submitter && submitter.form) return;
-          const direct = closestInRoot(event.target, root, (el) => dom.has(el, ACTION));
+          const direct = closestInRoot(target, root, (el) => dom.has(el, ACTION));
           if (direct && handlesEvent(direct, "click")) {
             if (direct instanceof HTMLAnchorElement && dom.has(direct, "href")) event.preventDefault();
             schedule(direct, name);
             return;
           }
         }
-        let el = closestInRoot(event.target, root, (node) =>
+        let el = closestInRoot(target, root, (node) =>
           dom.has(node, ACTION) ||
           (node instanceof HTMLFormElement && boosted(node))
         );
@@ -1888,9 +1980,10 @@
   // page Hemx last put on screen; for any other page the root that navigated
   // last refetches it, so the document never shows another URL's content.
   addEventListener("popstate", (event) => {
-    const marked = event.state && event.state.hemx === true;
-    if (!marked && (shown.root === null || pageOf(location) === shown.page)) return;
-    const root = marked ? rootFromLocator(event.state.root) : shown.root;
+    leaveEntry();
+    const mark = markOf(event.state);
+    if (!mark && (shown.root === null || pageOf(location) === shown.page)) return;
+    const root = mark ? rootFromLocator(mark.root) : shown.root;
     if (root && activeRoot(root) && isBuilt(root)) navigateUrl(location.href, root, "none");
     else location.reload();
   });

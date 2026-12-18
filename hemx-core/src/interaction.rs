@@ -6,7 +6,9 @@
 //!
 //! The steps of answering one submission:
 //!
-//! 1. [`admits`]: refuse a request the browser marks as coming from another site.
+//! 1. [`admits`]: refuse a request that comes, or may come, from another site.
+//!    What a request shows of its sender differs between an HTTP server and a
+//!    service worker; [`RequestSite`] names both.
 //! 2. [`Submission::from_fields`] or [`Submission::parse_urlencoded`]: read the
 //!    reserved fields.
 //! 3. [`Submission::require_build`]: refuse a form another build rendered (409,
@@ -277,34 +279,71 @@ fn quality(value: &str) -> Option<u16> {
     }
 }
 
-/// What a request says about the site that sent it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct RequestSite<'a> {
-    /// The `Sec-Fetch-Site` header, if the browser sent one.
-    pub sec_fetch_site: Option<&'a str>,
-    /// Every `Origin` header value of the request, in order.
-    pub origins: &'a [&'a str],
-    /// The host (with port) the request was sent to: `Host`, or the
-    /// authority of an HTTP/2 request.
-    pub host: Option<&'a str>,
+/// What a request says about the site that sent it, which depends on where
+/// the request is answered.
+#[derive(Clone, Copy, Debug)]
+pub enum RequestSite<'a> {
+    /// A request as an HTTP server receives it, with the headers the browser
+    /// adds on the way to the network.
+    Http {
+        /// The `Sec-Fetch-Site` header, if the browser sent one.
+        sec_fetch_site: Option<&'a str>,
+        /// Every `Origin` header value of the request, in order.
+        origins: &'a [&'a str],
+        /// The host (with port) the request was sent to: `Host`, or the
+        /// authority of an HTTP/2 request.
+        host: Option<&'a str>,
+    },
+    /// A request as a service worker's `fetch` event shows it. The browser
+    /// adds `Sec-Fetch-Site` and `Origin` only after the worker, so no header
+    /// there says where a request comes from. What the worker does know: a
+    /// request that is no navigation was made by a page it controls, which is
+    /// a page of its own origin; a navigation (a link followed or a form
+    /// submitted to a URL in its scope) may come from any site.
+    ServiceWorker {
+        /// Whether the request's `mode` is `navigate`.
+        navigation: bool,
+    },
 }
 
 /// Whether an interaction may run for a request from `site`.
 ///
-/// A request the browser marks `cross-site` never may; `same-site` (a sibling
-/// subdomain) only when `allow_same_site`. Browsers without `Sec-Fetch-Site`
-/// still send `Origin` on a POST: there a request is admitted only when its
-/// single `Origin` names the host it was sent to. A request with neither
-/// header does not come from a browser page (a script or server-side client),
-/// which this check is not about. It is not an authorization or session check.
+/// Over HTTP, a request the browser marks `cross-site` never may; `same-site`
+/// (a sibling subdomain) only when `allow_same_site`. Browsers without
+/// `Sec-Fetch-Site` still send `Origin` on a POST: there a request is admitted
+/// only when its single `Origin` names the host it was sent to. A request with
+/// neither header does not come from a browser page (a script or server-side
+/// client), which this check is not about.
+///
+/// In a service worker only a request that is no navigation may: it comes from
+/// the application's own page. A form that navigates to the worker cannot be
+/// told from another site's, so it must change nothing; an application served
+/// by a service worker sends its actions enhanced, as requests of its page.
+/// `allow_same_site` has no meaning there.
+///
+/// This is not an authorization or session check.
 pub fn admits(site: &RequestSite<'_>, allow_same_site: bool) -> bool {
-    match site.sec_fetch_site {
-        Some("cross-site") => false,
-        Some("same-site") => allow_same_site,
-        Some(_) => true,
-        None => match site.origins {
+    match *site {
+        RequestSite::ServiceWorker { navigation } => !navigation,
+        RequestSite::Http {
+            sec_fetch_site: Some("cross-site"),
+            ..
+        } => false,
+        RequestSite::Http {
+            sec_fetch_site: Some("same-site"),
+            ..
+        } => allow_same_site,
+        RequestSite::Http {
+            sec_fetch_site: Some(_),
+            ..
+        } => true,
+        RequestSite::Http {
+            sec_fetch_site: None,
+            origins,
+            host,
+        } => match origins {
             [] => true,
-            [origin] => site.host.is_some_and(|host| same_authority(origin, host)),
+            [origin] => host.is_some_and(|host| same_authority(origin, host)),
             _ => false,
         },
     }

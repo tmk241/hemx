@@ -82,6 +82,43 @@ fetch it started, a socket subscription) uses it to drop what belonged to the
 page before; an element that survives the morph does not say which page it now
 belongs to.
 
+### How a page arrives
+
+
+A partial navigation keeps the document, so the runtime does what loading a
+document would have done for the window and the focus:
+
+- **Another page shows from its top.** After a push or replace navigation to
+  another page (another path or query) the window is scrolled to its top, and
+  from there the browser goes to the place the URL names, if it names one the
+  page has. The page already shown (a link to itself, a recovery refetch)
+  stays where it stands.
+- **A page reached through history stands where it was left.** The runtime
+  remembers where the window stood when each of its history entries was left
+  and returns there once that entry's page is applied. The browser restores
+  its own record earlier, while the page being left is still shown, which
+  cuts the place short when that page is the shorter one. An entry the
+  browser makes for a place on the page (`#m5`) is the browser's to restore.
+- **`autofocus` is honoured.** After a push or replace navigation to another
+  page the first `autofocus` element of the root that takes the focus gets
+  it and is scrolled into view, as on a loaded page: not when the URL names a place, not when the page
+  is reached through history. A `focus()` effect in the answer that navigates
+  applies to the page being left; `autofocus` is how the page that arrives
+  says where the focus belongs.
+- **A form at work is no arrival.** A form that navigates while it holds the
+  focus (a search that follows typing, a filter being set) carries on with
+  its own page: the window stays where it stands and the focus where it is.
+  Name a place in its `action` (`/list#results`) to move the window there.
+- **A page being left owes its nodes no state.** Where the browser has no
+  `moveBefore` (Safari), an update of the page shown refuses to move a node
+  that holds the focus, a selection or playing media. A navigation to another
+  page never fails for that: the node is put in again without that state, as
+  loading the next page would not have kept it either.
+
+Only the window is scrolled. A scrolling element that both pages have keeps
+its own position like any other state of a kept element; a page that wants it
+elsewhere says so on `hemx:navigated`.
+
 ### Requests belong to their page
 
 
@@ -255,6 +292,16 @@ touches its attributes or children. It removes an island the new HTML no longer
 contains, and a full navigation replaces it. There is no after-morph hook: the
 browser and the server already say what happened.
 
+Nothing inside an island is a Hemx link or trigger, and what happens in one
+(typing, a change, a key, a drag) is the island's alone. One thing leaves it,
+as it does for the browser: a press that activates nothing in the island
+activates the link or button around it. A press on a `<video
+data-hemx-island>` inside a boosted link therefore follows that link
+partially, and one inside a generated trigger sends its action. A press on
+interactive content of the island (a button, a field, a link, media controls)
+stays the island's, and a listener on or inside the island keeps any other
+press with `event.preventDefault()`.
+
 **The browser tells an element what a morph did to it.** Make the element a
 custom element and it needs no hook, no `MutationObserver` and no scan of the
 document: `connectedCallback` runs when a batch, a row or a navigation brings
@@ -350,7 +397,8 @@ when two rows that both hold such state would have to pass each other (two
 playing videos swapping places) the whole change fails visibly and changes
 nothing. A morph that reorders the children of a slot is more conservative: it
 refuses when the node it would move holds such state, so reorder keyed lists
-with collection effects. A missing `moveBefore` is not drift and never
+with collection effects. Only a navigation to another page never refuses (see
+"How a page arrives"). A missing `moveBefore` is not drift and never
 refetches.
 Collections are server-owned: scripts that reorder their rows make every
 later delta fail.
@@ -494,6 +542,10 @@ otherwise the page reloads). The runtime stores no page HTML in
 `history.state`, so a returning user sees current server state. Entries the
 runtime did not create, such as fragment links, stay native. A newer
 navigation of a root cancels an older one still in flight.
+
+The runtime marks its entries with one key, `hemx`, beside any plain-object
+state of the application, which it keeps. The key names the entry: an
+application that pushes entries of its own does not copy it into them.
 
 Each applied batch resolves generated targets with native attribute queries
 scoped to the owning root, so update cost stays small for large pages. Pages
