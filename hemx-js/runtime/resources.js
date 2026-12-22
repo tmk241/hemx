@@ -114,8 +114,9 @@ function createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION 
     if (ref.resource.kind !== "slot" || (ref.scope && ref.scope.kind !== "key")) {
       throw new Error("hemx Rows require a slot destination");
     }
-    const containers = bindings(scope, ref.resource).filter((node) => dom.has(node, COLLECTION));
-    if (!containers.length) throw new Error("hemx Rows require data-hemx-collection");
+    const bound = bindings(scope, ref.resource);
+    const containers = bound.filter((node) => dom.has(node, COLLECTION));
+    if (bound.length && !containers.length) throw new Error("hemx Rows require data-hemx-collection");
     const matches = ref.scope ? containers.filter((node) => nearestKey(node, scope) === ref.scope.value) : containers;
     return unique(matches, `collection destination ${ref.resource.id}`);
   }

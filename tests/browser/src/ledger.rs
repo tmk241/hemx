@@ -31,7 +31,7 @@ type StateMap = Arc<Mutex<BTreeMap<String, Progress>>>;
 
 const SAVE: Handle<()> = Handle::new(7);
 
-fn feedback(_: &InteractionForm, problem: &str) -> Html {
+fn feedback(_: &InteractionForm, problem: hemx_axum::Problem<'_>) -> Html {
     Html::__rendered(format!("<p>{problem}</p>"), BuildFingerprint(0))
 }
 
@@ -138,9 +138,12 @@ pub fn assert_ledger(report: &Value, checked: &mut BTreeSet<String>) {
         .all(|token| token.as_str().is_some_and(|token| token.len() == 32)));
     assert_ne!(tokens[0], tokens[1]);
     assert_eq!(tokens[1], tokens[2]);
-    assert_eq!(lost["errors"].as_array().unwrap().len(), 1);
-    assert_eq!(lost["errors"][0]["code"], "HEMX_REQUEST_FAILED");
-    assert_eq!(lost["outlet"], ""); // the recovered result cleared the failure
+    assert_eq!(
+        lost["errors"],
+        serde_json::json!([]),
+        "an attempt its resend recovered is no outcome"
+    );
+    assert_eq!(lost["outlet"], "");
     assert_eq!(lost["busy"], false);
     assert_eq!(lost["disabled"], false);
     assert_eq!(lost["value"], "unsaved");
@@ -155,7 +158,7 @@ pub fn assert_ledger(report: &Value, checked: &mut BTreeSet<String>) {
         .iter()
         .map(|error| error["code"].as_str().unwrap())
         .collect();
-    assert_eq!(codes, ["HEMX_REQUEST_FAILED", "HEMX_SUBMISSION_PENDING"]);
+    assert_eq!(codes, ["HEMX_SUBMISSION_PENDING"]);
     let tokens = running["state"]["tokens"].as_array().unwrap();
     assert_eq!(tokens[1], tokens[2]);
     assert_eq!(running["content"], "saved 1");

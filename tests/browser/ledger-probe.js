@@ -25,7 +25,7 @@ async function observeLedger({ observe, waitFor, pause }) {
       await waitFor(() => !d.querySelector('[aria-busy="true"]'), `${id} first cleanup`);
       d.querySelector("#trigger").click();
       const expected = { lost: () => d.querySelector("#content").textContent === "saved 2",
-        running: () => w.ledgerProbe.errors.length === 2, none: () => w.ledgerProbe.errors.length === 1 }[id];
+        running: () => w.ledgerProbe.errors.length === 1, none: () => w.ledgerProbe.errors.length === 1 }[id];
       await waitFor(expected, `${id} outcome`, 6000);
       await waitFor(() => !d.querySelector('[aria-busy="true"]'), `${id} cleanup`);
       // Let every server-side run and any (wrong) further resend finish.

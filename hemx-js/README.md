@@ -57,6 +57,28 @@ its build; a response from another build is reported stale, and a response
 without a build is not a Hemx answer, so navigation falls back to the browser
 and an action reports it.
 
+### What a page answer changes
+
+
+**The root is the page.** A page answer updates the whole root by morphing it:
+its content, in a slot or not, and its own attributes, such as `class` and
+`data-hemx-sse`. Nothing in the root goes on saying what the page before said.
+What stands outside the root (`<head>`, a header or footer around it) is never
+touched except for the document title. Pages that differ there give their roots
+different names (`data-hemx-root="reader"`) or `id`s: a root shows only a page
+that has the same root, by element, name and `id`, and the browser loads any
+other. It also loads a page whose elements the morph cannot match, such as one
+that uses an `id` twice; `hemx:error` says what is wrong with it.
+
+An answer without a root of its own is a part. It updates just the slots, rows
+and forms it holds, each found by its own marker. A root inside one of them is
+content of that part.
+
+**The status does not decide.** A page that answers 404 or 503 is shown like any
+other, as the browser would show it: by the root if its build rendered it, by
+the browser if not. Only a refetch that nobody asked for (row recovery) keeps
+the page, and reports a failed status or an answer the root cannot show.
+
 `window.hemx.applyHtml(html, root)` and `applyBatch(bytes, root)` require a
 connected `data-hemx-root` element and check batches against its build; there
 is no document-wide fallback.
@@ -123,15 +145,25 @@ elsewhere says so on `hemx:navigated`.
 
 
 A partial navigation to another page ends every action request, queued
-request, and debounced or throttled send that was started inside the content
-it replaces, before replacing it. Their answers were made for content that is
-going away, and a morph may keep the asking element for the next page (a poll
-form with the same `id`), so nothing else could tell a late answer from a
-current one. Requests started outside the replaced content, such as a form in
-the surrounding shell, continue, and so does the form that navigates: the next
-send of a search that follows typing continues its navigation. A refetch of the page already shown (Back to
-the same page, row recovery) cancels nothing. The server may still complete a
-cancelled request; only its answer is dropped.
+request, and debounced or throttled send that was started inside a slot, row
+or form, or by an element the next page does not have. Their answers were made
+for content that is going away, and a morph may keep the asking element for the
+next page (a poll form with the same `id`), so nothing else could tell a late
+answer from a current one. The rest of the root is the shell around them, and
+a nested root is its own page: requests of their triggers continue, and so does the form that navigates, since
+the next send of a search that follows typing continues its navigation. A
+refetch of the page already shown (Back to the same page, row recovery) cancels
+nothing. The server may still complete a cancelled request; only its answer is
+dropped.
+
+A trigger that belongs to one page, such as a button refreshing the open room,
+therefore sits in a slot, a row or a generated form. Outside of them it counts as
+shell, and its late answer is applied to whatever page is shown then.
+
+An answer may also come back to a page whose asking element has gone for another
+reason, such as an application batch that put another view in its place. Its
+effects still apply where they find their target. Where they do not, nobody is
+waiting for them, and the answer ends without an error.
 
 ## Request deadlines
 
@@ -161,10 +193,9 @@ requests keep that value even if the attribute later changes.
 
 The timer starts when the request executes, excluding queue wait, and remains
 active through upload and reading the complete response body. Expiry aborts
-client waiting, clears pending indicators/disabled controls and reports one
-`HEMX_REQUEST_FAILED` event through the normal localizable error path. Inputs
-remain intact. A failed POST is sent again automatically only as the one
-token resend described below.
+client waiting, clears pending indicators/disabled controls and, unless the one
+token resend described below follows, reports one `HEMX_REQUEST_FAILED` event
+through the normal localizable error path. Inputs remain intact.
 
 ## One resend with a submission token
 
@@ -172,11 +203,10 @@ token resend described below.
 Every enhanced POST carries a fresh random token in `X-Hemx-Token`. When an
 action's responses declare a server ledger (`x-hemx-ledger`, sent by
 `hemx_axum::action_with_ledger`), a submission whose response was lost or
-arrived after its deadline is reported once and then **sent once more with the
-same token**. The server returns the first result of that token instead of
+arrived after its deadline is **sent once more with the same token**. The server returns the first result of that token instead of
 running the action again; if the first request still runs, the resend fails
-with `HEMX_SUBMISSION_PENDING`. A recovered result clears the error outlet and
-applies normally. HTTP errors, stale builds and effect failures are final and
+with `HEMX_SUBMISSION_PENDING`. The page is told what came of the resend, not of
+the attempt it replaces: a recovered result applies normally. HTTP errors, stale builds and effect failures are final and
 never resent. Without a declared ledger nothing is resent, exactly as before.
 The page learns the declaration from that action's earlier responses, so the
 first submission after loading cannot be resent.
@@ -209,6 +239,8 @@ const messages = {
   HEMX_UNSUPPORTED_ABI: "Diese Version wird nicht unterstützt. Bitte neu laden.",
   HEMX_RUNTIME_FAILED: "Die Anzeige konnte nicht verarbeitet werden.",
   HEMX_SUBMISSION_PENDING: "Die Anfrage wird noch verarbeitet. Das Ergebnis steht noch nicht fest.",
+  HEMX_MISSING_TARGET: "Die Anzeige konnte nicht aktualisiert werden. Bitte neu laden.",
+  // Not HEMX_REFUSED: the outlet already says it in the application's words.
 };
 root.addEventListener("hemx:error", event => {
   // A nested root's events bubble; do not translate another root's outlets.
@@ -225,7 +257,7 @@ root.addEventListener("hemx:error", event => {
 ```
 
 The event's `detail` contains a stable `code`, diagnostic `message`, HTTP
-`status` when available (`null` otherwise), and `source`. Do not parse the
+`status` when available (`null` otherwise), `source`, and `target`. Do not parse the
 English diagnostic for application decisions. `HemxErrorCode` and
 `HemxErrorDetail` are exported in `hemx.d.ts`; no translation registry or extra
 markup is needed.
@@ -242,12 +274,20 @@ root.addEventListener("hemx:error", (event) => {
 });
 ```
 
+- `HEMX_REFUSED`: the application refused the action and says why.
+  `detail.message` and the outlet carry its own text, already in the person's
+  language. Only plain text that names the root's build counts, as
+  `hemx_axum::HandlerFailure::refused` sends it; the body of any other failed
+  response, such as a proxy's, is never quoted.
 - `HEMX_REQUEST_FAILED`: HTTP, network, timeout, or response-handling failure.
 - `HEMX_STALE_BUILD`: the response or batch belongs to a different build. Reload
   to continue; Hemx never replays the rejected interaction.
 - `HEMX_BATCH_FAILED`: a batch could not be decoded or applied. Earlier effects
   may already have applied; later effects in that batch stop.
-- `HEMX_ROWS_DRIFT`: rows still disagree after the existing single page refetch.
+- `HEMX_MISSING_TARGET`: the page has no place for an effect of the batch;
+  `detail.target` is the resource reference. Also HTML given to `applyHtml` that
+  has no place in the root, with `target` being `null`.
+- `HEMX_ROWS_DRIFT`: rows still disagree after the page was fetched again.
 - `HEMX_UNSUPPORTED_ABI`: the batch uses an unsupported wire ABI version.
 - `HEMX_RUNTIME_FAILED`: another runtime operation, such as HTML reconciliation,
   failed.
@@ -259,8 +299,43 @@ A failed request can have an unknown server outcome; a failed batch can follow a
 successful server mutation. Do not add application retries of writes; only a
 ledger-backed action makes the runtime's single resend safe. Public
 `window.hemx.applyBatch` still returns `false` on failure, and an SSE batch failure
-still stops only that batch, not the next independently received one. Missing
-targets retain their separate `hemx:missing-target` diagnostic.
+still stops only that batch, not the next independently received one.
+
+Every failure the runtime shows in an outlet is a `hemx:error`: there is no
+second event for some of them. A mistake in a root's own attributes, such as an
+invalid `data-hemx-every`, is one too (`HEMX_RUNTIME_FAILED`).
+
+## When an answer is in place
+
+
+`hemx:applied` is the counterpart of `hemx:error`: the root emits it, bubbling,
+once an answer is in place. `detail.source` is the form, trigger or link that
+asked, and `null` for what no element asked for: a stream's batch, a `Visit`,
+`window.hemx.applyBatch`. An action that was answered ends in exactly one of the
+two events, also one whose answer changes nothing (204). An answer whose rows had
+drifted is in place once the page fetched for them is. After a navigation the
+event follows `hemx:navigated`. A listener may submit the same form again.
+
+```js
+// Send files one after another through one form.
+const answered = (form) => new Promise((resolve) => {
+  const done = ({ type, detail }) => {
+    if (detail.source !== form) return;
+    root.removeEventListener("hemx:applied", done);
+    root.removeEventListener("hemx:error", done);
+    resolve(type === "hemx:applied");
+  };
+  root.addEventListener("hemx:applied", done);
+  root.addEventListener("hemx:error", done);
+});
+```
+
+A request that was dropped or replaced by its policy, or that ended with the
+page it belonged to, has no answer and emits neither.
+
+Code that follows what the page shows (which room is open, whether a list is on
+screen) looks at it on `hemx:applied` instead of observing the document. Code
+that belongs to one element is better a custom element; see below.
 
 ## Live connections
 
@@ -280,8 +355,12 @@ resources. A failed batch does not swallow the next received batch.
 A stream for work that finishes, such as one job's progress, ends with a
 `hemx-end` event (`hemx_axum::sse_until_done` sends it). The runtime then
 closes the `EventSource` instead of letting it reconnect, and does not reopen
-that URL for this root again, also after the attribute or the root is removed
-and restored; setting `data-hemx-sse` to another URL starts a new stream.
+that URL, also after a script removes and restores the attribute or the root;
+another URL starts a new stream. A page answer starts over, as loading the page
+would: if it renders `data-hemx-sse` again, even with the same URL, the stream
+opens again. A page that has nothing left to follow omits the attribute; one that
+always renders it and whose stream ends with a `Visit` to that page would go
+round in circles.
 Removing the attribute or the root also closes the stream.
 
 ## Islands and application events
@@ -289,8 +368,7 @@ Removing the attribute or the root also closes the stream.
 `data-hemx-island="NAME"` marks a leaf that browser code owns, such as a WebGL
 canvas. A morph keeps the island with the same name in the same root and never
 touches its attributes or children. It removes an island the new HTML no longer
-contains, and a full navigation replaces it. There is no after-morph hook: the
-browser and the server already say what happened.
+contains, and a full navigation replaces it.
 
 Nothing inside an island is a Hemx link or trigger, and what happens in one
 (typing, a change, a key, a drag) is the island's alone. One thing leaves it,
@@ -379,10 +457,12 @@ a Patch around the collection, reconciliation of an enclosing row, a `Rows`
 declaration or a page swap makes it
 hash the rows again. A delta at its result is a duplicate and is skipped. A
 delta from any other order changes nothing: the client missed an update, so it
-fetches its page again once (`hemx:resync`) and continues from the rows the
-server renders. If the next delta still finds another order before any delta
-applied, refetching cannot help; that one is reported as a diagnostic instead
-of refetched again. Every step is checked against the live rows and the
+fetches its page again (`hemx:resync`) and continues from the rows the server
+renders. If another delta drifts while that page is on its way, its change may
+not be on it, so one more fetch follows. If the next delta still finds another
+order before any delta applied, Hemx stops fetching and reports that one. While
+a navigation is on its way nothing is fetched, since its page brings its own
+rows; only if it does not arrive does the refetch follow. Every step is checked against the live rows and the
 supplied HTML before the first change.
 
 Rows move with `moveBefore`, which keeps all of their browser state. Safari
@@ -522,7 +602,7 @@ feature, not by browser name:
   which is the baseline, not an error. The Navigation API is not used for forms.
 - **Request deadlines** work the same everywhere. WebKit rejects any aborted
   `fetch` with a plain `AbortError`; Hemx reads its own abort reason, so an
-  expired deadline is still reported (and resent once with a ledger).
+  expired deadline is still reported (or, with a ledger, resent once).
 - **Row movement** uses `moveBefore` where it exists. Safari does not have it
   yet; see "Rows" for what is reinserted and what is refused there.
 

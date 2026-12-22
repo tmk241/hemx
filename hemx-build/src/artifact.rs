@@ -1,4 +1,5 @@
 use super::*;
+use crate::names::{RustIdent, SlotPath, Symbol, TemplateModule};
 
 pub(super) fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
     match std::fs::read(path) {
@@ -12,14 +13,15 @@ pub(super) fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 #[derive(Default)]
 pub(super) struct Resources {
-    ids: BTreeMap<(&'static str, u32), String>,
-    pub(super) slots: BTreeMap<String, Resource>,
-    pub(super) handles: BTreeMap<String, Resource>,
-    pub(super) handle_forms: BTreeMap<String, String>,
-    pub(super) handle_params: BTreeMap<String, BTreeSet<String>>,
-    pub(super) forms: BTreeMap<String, FormResource>,
-    pub(super) classes: BTreeMap<String, ClassToken>,
-    pub(super) events: BTreeMap<String, EventToken>,
+    ids: BTreeMap<(&'static str, u32), Symbol>,
+    pub(super) slots: BTreeMap<SlotPath, Resource>,
+    /// Handler functions and form models name these alone, without a template.
+    pub(super) handles: BTreeMap<RustIdent, Resource>,
+    pub(super) handle_forms: BTreeMap<RustIdent, RustIdent>,
+    pub(super) handle_params: BTreeMap<RustIdent, BTreeSet<RustIdent>>,
+    pub(super) forms: BTreeMap<RustIdent, FormResource>,
+    pub(super) classes: BTreeMap<Symbol, ClassToken>,
+    pub(super) events: BTreeMap<Symbol, EventToken>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,9 +43,9 @@ impl SlotRole {
 
 #[derive(Clone, Debug)]
 pub(super) struct Resource {
-    pub(super) symbol: String,
-    pub(super) ident: String,
-    pub(super) component: String,
+    pub(super) symbol: Symbol,
+    pub(super) ident: RustIdent,
+    pub(super) component: TemplateModule,
     pub(super) role: SlotRole,
     pub(super) id: u32,
 }
@@ -63,17 +65,17 @@ pub(super) struct GeneratedControl {
 
 #[derive(Clone, Debug)]
 pub(super) struct ClassToken {
-    pub(super) symbol: String,
-    pub(super) ident: String,
-    pub(super) component: String,
+    pub(super) symbol: Symbol,
+    pub(super) ident: RustIdent,
+    pub(super) component: TemplateModule,
     pub(super) token: String,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct EventToken {
-    pub(super) symbol: String,
+    pub(super) symbol: Symbol,
     pub(super) ident: String,
-    pub(super) component: String,
+    pub(super) component: TemplateModule,
     pub(super) name: String,
 }
 
@@ -84,7 +86,7 @@ impl Resources {
         path: &Path,
         surface: &SurfaceDocument,
     ) -> io::Result<()> {
-        let component = component_ident(root, path)?;
+        let component = TemplateModule::of(root, path)?;
         for node in &surface.nodes {
             let SurfaceNodeKind::Element { tag } = &node.kind else {
                 continue;
@@ -101,14 +103,14 @@ impl Resources {
 
             if let Some(class_attr) = static_attr(&node.attrs, "class") {
                 for token in class_tokens(&class_attr) {
-                    let canonical = canonical_symbol(root, path, token)?;
+                    let canonical = Symbol::of(root, path, token)?;
                     self.insert_class(canonical, token.to_owned(), component.clone())?;
                 }
             }
 
             if let Some(on_attr) = static_attr(&node.attrs, "data-hemx-on") {
                 for event in event_tokens(&on_attr) {
-                    let canonical = canonical_symbol(root, path, event)?;
+                    let canonical = Symbol::of(root, path, event)?;
                     self.insert_event(canonical, event.to_owned(), component.clone());
                 }
             }
@@ -123,19 +125,19 @@ impl Resources {
                 } else {
                     SlotRole::Slot
                 };
-                let canonical = canonical_symbol(root, path, &name)?;
+                let canonical = Symbol::of(root, path, &name)?;
                 self.insert_slot(canonical, name, component.clone(), role)?;
             }
             if let Some(name) = static_attr(&node.attrs, "data-hemx-collection") {
                 // A collection may repeat under separate roots, even in an unkeyed loop.
                 // Runtime root ownership and destination uniqueness decide addressability.
-                let canonical = canonical_symbol(root, path, &name)?;
+                let canonical = Symbol::of(root, path, &name)?;
                 self.insert_slot(canonical, name, component.clone(), SlotRole::Collection)?;
             }
 
             if let Some(name) = static_attr(&node.attrs, "data-hemx-handle") {
                 reject_unkeyed_loop(surface, node.scope, path, "handle", &name)?;
-                let canonical = canonical_symbol(root, path, &name)?;
+                let canonical = Symbol::of(root, path, &name)?;
                 self.insert_handle(canonical, name.clone(), component.clone())?;
                 self.insert_handle_params(&name, &node.attrs)?;
             }
@@ -163,7 +165,7 @@ impl Resources {
                         })
                         .unwrap_or_default();
                     self.insert_form(
-                        canonical_symbol(root, path, &form_name)?,
+                        Symbol::of(root, path, &form_name)?,
                         form_name.clone(),
                         component.clone(),
                         controls,
@@ -181,8 +183,12 @@ impl Resources {
                             .expect("named form");
                         crate::authoring::attribute_error(path, attr, error)
                     })?;
-                    if let Some(handle) = handle {
-                        self.handle_forms.insert(handle, form_name);
+                    // Both names were accepted as identifiers above.
+                    if let (Some(handle), Some(form)) = (
+                        handle.as_deref().and_then(RustIdent::parse),
+                        RustIdent::parse(&form_name),
+                    ) {
+                        self.handle_forms.insert(handle, form);
                     }
                 }
             }
@@ -192,40 +198,47 @@ impl Resources {
 
     pub(super) fn insert_slot(
         &mut self,
-        symbol: String,
+        symbol: Symbol,
         name: String,
-        component: String,
+        component: TemplateModule,
         role: SlotRole,
     ) -> io::Result<()> {
-        let ident = rust_ident(&name);
-        if let Some(existing) = ident.as_ref().and_then(|ident| self.slots.get(ident)) {
-            if existing.symbol == symbol && existing.role != role {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "conflicting slot roles for `{symbol}`: {:?} and {role:?}; use distinct names for ordinary slots, keyed rows, and collections",
-                        existing.role
-                    ),
-                ));
+        let mut slot = make_resource("slot", symbol, name, component)?;
+        slot.role = role;
+        check_resource_id(&mut self.ids, "slot", &slot)?;
+        let key = SlotPath {
+            module: slot.component.clone(),
+            name: slot.ident.clone(),
+        };
+        match self.slots.get(&key) {
+            // Templates of one name in two directories share a module.
+            Some(existing) if existing.symbol != slot.symbol => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "duplicate slot `{}` in template module `{}`, from `{}` and `{}`; rename one slot or template",
+                    slot.ident, slot.component, existing.symbol, slot.symbol
+                ),
+            )),
+            Some(existing) if existing.role != role => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "conflicting slot roles for `{}`: {:?} and {role:?}; use distinct names for ordinary slots, keyed rows, and collections",
+                    slot.symbol, existing.role
+                ),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.slots.insert(key, slot);
+                Ok(())
             }
         }
-        let slot = insert_resource(
-            &mut self.slots,
-            &mut self.ids,
-            "slot",
-            symbol,
-            name,
-            component,
-        )?;
-        slot.role = role;
-        Ok(())
     }
 
     pub(super) fn insert_handle(
         &mut self,
-        symbol: String,
+        symbol: Symbol,
         name: String,
-        component: String,
+        component: TemplateModule,
     ) -> io::Result<()> {
         insert_resource(
             &mut self.handles,
@@ -240,9 +253,9 @@ impl Resources {
 
     pub(super) fn insert_class(
         &mut self,
-        symbol: String,
+        symbol: Symbol,
         token: String,
-        component: String,
+        component: TemplateModule,
     ) -> io::Result<()> {
         let ident = class_ident(&token).ok_or_else(|| {
             io::Error::new(
@@ -280,7 +293,7 @@ impl Resources {
         handle: &str,
         attrs: &[SurfaceAttribute],
     ) -> io::Result<()> {
-        let Some(handle_ident) = rust_ident(handle) else {
+        let Some(handle_ident) = RustIdent::parse(handle) else {
             return Ok(());
         };
         for attr in attrs {
@@ -301,7 +314,7 @@ impl Resources {
         Ok(())
     }
 
-    pub(super) fn insert_event(&mut self, symbol: String, name: String, component: String) {
+    pub(super) fn insert_event(&mut self, symbol: Symbol, name: String, component: TemplateModule) {
         self.events.entry(symbol.clone()).or_insert(EventToken {
             symbol,
             ident: name.clone(),
@@ -312,15 +325,16 @@ impl Resources {
 
     pub(super) fn insert_form(
         &mut self,
-        symbol: String,
+        symbol: Symbol,
         name: String,
-        component: String,
+        component: TemplateModule,
         controls: Vec<GeneratedControl>,
     ) -> io::Result<()> {
         let resource = make_resource("form", symbol, name, component)?;
         check_resource_id(&mut self.ids, "form", &resource)?;
         // Form metadata constants share the forms namespace with form values.
-        let emitted = |ident: &str| {
+        let emitted = |ident: &RustIdent| {
+            let ident = ident.as_str();
             [
                 ident.to_owned(),
                 format!("{}_FIELDS", ident.to_ascii_uppercase()),
@@ -347,7 +361,7 @@ impl Resources {
             Some(existing) if existing.resource.symbol != resource.symbol => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "duplicate generated identifier `{}` for `{}` and `{}`; resource names must be unique across all templates of one build for each resource kind; rename one",
+                    "duplicate generated identifier `{}` for `{}` and `{}`; form and handle names must be unique across all templates of one build; rename one",
                     resource.ident, existing.resource.symbol, resource.symbol
                 ),
             )),
@@ -377,9 +391,9 @@ impl Resources {
         path: &Path,
         source: &str,
     ) -> io::Result<()> {
-        let component = component_ident(root, path)?;
+        let component = TemplateModule::of(root, path)?;
         for token in stylesheet_class_tokens(source) {
-            let canonical = canonical_symbol(root, path, token)?;
+            let canonical = Symbol::of(root, path, token)?;
             self.insert_class(canonical, token.to_owned(), component.clone())?;
         }
         Ok(())
@@ -414,7 +428,12 @@ impl Resources {
         out
     }
 
-    pub(super) fn push_resource_modules(&self, out: &mut String, component: &str, indent: usize) {
+    pub(super) fn push_resource_modules(
+        &self,
+        out: &mut String,
+        component: &TemplateModule,
+        indent: usize,
+    ) {
         let pad = "    ".repeat(indent);
         let inner = "    ".repeat(indent + 1);
         let mut handle_ids = Vec::new();
@@ -422,7 +441,7 @@ impl Resources {
 
         out.push_str(&format!(
             "{pad}pub const COMPONENT: ::hemx::ComponentRef = ::hemx::ComponentRef::new({});\n",
-            rust_str(component)
+            rust_str(component.as_str())
         ));
 
         out.push_str(&format!("{pad}#[doc(hidden)]\n{pad}pub mod advanced {{\n"));
@@ -538,7 +557,7 @@ impl Resources {
             .values()
             .filter(|res| component_matches(res, component))
         {
-            root_exports.insert(res.ident.clone());
+            root_exports.insert(res.ident.to_string());
             out.push_str(&format!("{pad}pub use self::targets::{};\n", res.ident));
         }
         out.push('\n');
@@ -581,7 +600,7 @@ impl Resources {
                 &pad,
                 "handles",
                 &mut root_exports,
-                &res.ident,
+                res.ident.as_str(),
                 "handle",
             );
         }
@@ -601,7 +620,7 @@ impl Resources {
                     if emitted_params.insert(param.as_str()) {
                         out.push_str(&format!(
                             "{inner}pub const {param}: ::hemx::ParamName = ::hemx::ParamName::new({});\n",
-                            rust_str(param)
+                            rust_str(param.as_str())
                         ));
                     }
                 }
@@ -664,11 +683,11 @@ impl Resources {
             ));
             out.push_str(&format!(
                 "{inner}pub const {}_CONTRACT: ::hemx::FormContract = ::hemx::FormContract {{ fields: {}_FIELDS }};\n",
-                res.ident.to_ascii_uppercase(), res.ident.to_ascii_uppercase()
+                res.ident.as_str().to_ascii_uppercase(), res.ident.as_str().to_ascii_uppercase()
             ));
             out.push_str(&format!(
                 "{inner}pub const {}_FIELDS: &[::hemx::FormField] = &[\n",
-                res.ident.to_ascii_uppercase()
+                res.ident.as_str().to_ascii_uppercase()
             ));
             for control in &form.controls {
                 out.push_str(&format!(
@@ -691,7 +710,7 @@ impl Resources {
                 &pad,
                 "forms",
                 &mut root_exports,
-                &form.resource.ident,
+                form.resource.ident.as_str(),
                 "form",
             );
         }
@@ -703,6 +722,11 @@ impl Resources {
         // One function serves every view; no template name is needed.
         out.push_str(
             "\n/// Render a view into final, typed `Html` stamped with this build.\n\
+             ///\n\
+             /// # Panics\n\
+             ///\n\
+             /// If a `Display` value in the view fails to format itself.\n\
+             #[allow(clippy::expect_used)]\n\
              pub fn render(view: &impl ::hemplate::Hemplate) -> ::hemx::Html {\n\
              \x20   let mut html = ::std::string::String::with_capacity(::hemplate::Hemplate::size_hint(view));\n\
              \x20   ::hemplate::Hemplate::render_into(view, &mut html).expect(\"hemx hemplate view renders\");\n\
@@ -715,7 +739,7 @@ impl Resources {
         );
     }
 
-    pub(super) fn component_names(&self) -> Vec<String> {
+    pub(super) fn component_names(&self) -> Vec<TemplateModule> {
         let mut components = Vec::new();
         for component in self
             .slots
@@ -810,12 +834,12 @@ impl Resources {
             parts.push(res.id);
             fingerprint_option(
                 &mut parts,
-                self.handle_forms.get(&res.ident).map(String::as_str),
+                self.handle_forms.get(&res.ident).map(RustIdent::as_str),
             );
             let params = self.handle_params.get(&res.ident);
             parts.push(params.map_or(0, BTreeSet::len) as u32);
             for param in params.into_iter().flatten() {
-                fingerprint_string(&mut parts, param);
+                fingerprint_string(&mut parts, param.as_str());
             }
         }
         parts.push(self.forms.len() as u32);
@@ -868,12 +892,12 @@ fn fingerprint_control(parts: &mut Vec<u32>, kind: &ControlKind) {
 }
 
 pub(super) fn insert_resource<'a>(
-    map: &'a mut BTreeMap<String, Resource>,
-    ids: &mut BTreeMap<(&'static str, u32), String>,
+    map: &'a mut BTreeMap<RustIdent, Resource>,
+    ids: &mut BTreeMap<(&'static str, u32), Symbol>,
     kind: &'static str,
-    symbol: String,
+    symbol: Symbol,
     name: String,
-    component: String,
+    component: TemplateModule,
 ) -> io::Result<&'a mut Resource> {
     let resource = make_resource(kind, symbol, name, component)?;
     check_resource_id(ids, kind, &resource)?;
@@ -885,7 +909,7 @@ pub(super) fn insert_resource<'a>(
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "duplicate generated identifier `{}` for `{}` and `{}`; resource names must be unique across all templates of one build for each resource kind; rename one",
+                    "duplicate generated identifier `{}` for `{}` and `{}`; form and handle names must be unique across all templates of one build; rename one",
                     resource.ident, existing.symbol, resource.symbol
                 ),
             ))
@@ -896,7 +920,7 @@ pub(super) fn insert_resource<'a>(
 }
 
 fn check_resource_id(
-    ids: &mut BTreeMap<(&'static str, u32), String>,
+    ids: &mut BTreeMap<(&'static str, u32), Symbol>,
     kind: &'static str,
     resource: &Resource,
 ) -> io::Result<()> {
@@ -918,17 +942,17 @@ fn check_resource_id(
 
 pub(super) fn make_resource(
     kind: &str,
-    symbol: String,
+    symbol: Symbol,
     name: String,
-    component: String,
+    component: TemplateModule,
 ) -> io::Result<Resource> {
-    let ident = rust_ident(&name).ok_or_else(|| {
+    let ident = RustIdent::parse(&name).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid hemx {kind} name `{name}`; expected a Rust identifier"),
         )
     })?;
-    let id = stable_id(kind, &symbol);
+    let id = stable_id(kind, symbol.as_str());
     Ok(Resource {
         symbol,
         ident,
@@ -987,16 +1011,16 @@ pub(super) fn push_root_export(
     }
 }
 
-pub(super) fn component_matches(res: &Resource, component: &str) -> bool {
-    res.component == component
+pub(super) fn component_matches(res: &Resource, component: &TemplateModule) -> bool {
+    &res.component == component
 }
 
-pub(super) fn class_matches(class: &ClassToken, component: &str) -> bool {
-    class.component == component
+pub(super) fn class_matches(class: &ClassToken, component: &TemplateModule) -> bool {
+    &class.component == component
 }
 
-pub(super) fn event_matches(event: &EventToken, component: &str) -> bool {
-    event.component == component
+pub(super) fn event_matches(event: &EventToken, component: &TemplateModule) -> bool {
+    &event.component == component
 }
 
 pub(super) fn class_tokens(value: &str) -> impl Iterator<Item = &str> {
@@ -1072,8 +1096,8 @@ pub(super) fn is_class_continue(byte: u8) -> bool {
     is_class_start(byte) || byte.is_ascii_digit()
 }
 
-pub(super) fn class_ident(token: &str) -> Option<String> {
-    rust_ident(&token.replace('-', "_"))
+pub(super) fn class_ident(token: &str) -> Option<RustIdent> {
+    RustIdent::parse(&token.replace('-', "_"))
 }
 
 /// Handler parameters are explicit: only `data-hemx-param-*` becomes a request
@@ -1087,9 +1111,9 @@ pub(super) fn is_handle_param_attr(attr: &SurfaceAttribute) -> bool {
     ) && attr.name.starts_with(HANDLE_PARAM_PREFIX)
 }
 
-pub(super) fn data_param_ident(name: &str) -> Option<String> {
+pub(super) fn data_param_ident(name: &str) -> Option<RustIdent> {
     let param = name.strip_prefix(HANDLE_PARAM_PREFIX)?;
-    rust_ident(&param.replace('-', "_"))
+    RustIdent::parse(&param.replace('-', "_"))
 }
 
 pub(super) fn is_inside_keyed_for(surface: &SurfaceDocument, mut scope: ScopeId) -> bool {
@@ -1239,7 +1263,7 @@ pub(super) fn absolute_path(path: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-fn relative_identity(root: &Path, path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn relative_identity(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let root = absolute_path(root)?;
     let absolute = absolute_path(path)?;
     absolute
@@ -1257,17 +1281,6 @@ fn relative_identity(root: &Path, path: &Path) -> io::Result<PathBuf> {
         })
 }
 
-pub(super) fn canonical_symbol(root: &Path, path: &Path, name: &str) -> io::Result<String> {
-    let rel = relative_identity(root, path)?;
-    let rel = rel.to_str().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: template identity must be UTF-8", path.display()),
-        )
-    })?;
-    Ok(format!("{}::{name}", rel.replace('\\', "/")))
-}
-
 pub(super) fn keyed_loop_expr(attrs: &[SurfaceAttribute]) -> Option<&str> {
     attrs
         .iter()
@@ -1278,53 +1291,6 @@ pub(super) fn keyed_loop_expr(attrs: &[SurfaceAttribute]) -> Option<&str> {
         .find(|attr| attr.name == "h-key")?
         .value
         .as_deref()
-}
-
-pub(super) fn component_ident(root: &Path, path: &Path) -> io::Result<String> {
-    let rel = relative_identity(root, path)?;
-    let stem = rel
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid template path `{}`", path.display()),
-            )
-        })?;
-    if stem == "__hemx_surface" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "{}: template module `{stem}` collides with a generated item",
-                path.display()
-            ),
-        ));
-    }
-    rust_ident(stem).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid template name `{stem}`; expected a Rust module identifier"),
-        )
-    })
-}
-
-pub(super) fn rust_ident(name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if !(first == '_' || first.is_ascii_alphabetic()) {
-        return None;
-    }
-    if chars
-        .clone()
-        .any(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()))
-    {
-        return None;
-    }
-    // syn rejects Rust keywords and `_`; `gen` is reserved in edition 2024.
-    if syn::parse_str::<syn::Ident>(name).is_err() || name == "gen" {
-        return None;
-    }
-    Some(name.to_string())
 }
 
 pub(super) fn stable_id(kind: &str, symbol: &str) -> u32 {

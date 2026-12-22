@@ -1,3 +1,4 @@
+mod answer_checks;
 mod arrival_checks;
 mod checks;
 mod errors;
@@ -106,6 +107,9 @@ async fn main() -> Result<(), Error> {
         }))
         .route("/review-probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../review-probe.js"))
+        }))
+        .route("/answers-probe.js", get(|| async {
+            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../answers-probe.js"))
         }))
         .route("/arrival-probe.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../arrival-probe.js"))

@@ -275,14 +275,7 @@ pub fn assert_stream_report(report: &Value, checked: &mut BTreeSet<String>, orig
                         let diagnostics = observed["diagnostics"].as_array().unwrap();
                         assert_eq!(diagnostics.len(), 1);
                         assert_eq!(diagnostics[0]["owner"], "owner");
-                        assert_eq!(
-                            diagnostics[0]["type"],
-                            if transport == "sse" {
-                                "hemx:sse-error"
-                            } else {
-                                "hemx:websocket-error"
-                            }
-                        );
+                        assert_eq!(diagnostics[0]["type"], "hemx:error");
                         let message = diagnostics[0]["message"].as_str().unwrap();
                         assert!(message.contains(if name == "missing-api" {
                             if transport == "sse" {

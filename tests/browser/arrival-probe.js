@@ -2,17 +2,17 @@
 // how a page arrives after a partial navigation: where the window stands,
 // what has the focus, and what a page being left may still hold on to.
 async function observeArrivalCases({ observe, root, waitFor, pause }) {
-  const page = (w, body) => new w.Response(`<!doctype html><main data-hemx-root>${body}</main>`,
+  const page = (w, body) => new w.Response(`<!doctype html><main data-hemx-root data-hemx-build="0">${body}</main>`,
     { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
   const tall = (px) => `<div style="height:${px}px"></div>`;
   const content = (body) => `<div data-hemx-slot="content">${body}</div>`;
   // Every page of these cases, by path: what the server renders for it now.
-  function serve(w, pages) {
+  function serve(w, pages, around = "") {
     w.served = [];
     w.fetch = async (url) => {
       const path = new URL(url, w.location.href).pathname;
       w.served.push(path);
-      return page(w, content(pages[path] ?? pages["/frame"]));
+      return page(w, around + content(pages[path] ?? pages["/frame"]));
     };
   }
   const shown = (d) => d.querySelector("#text")?.textContent;
@@ -89,8 +89,9 @@ async function observeArrivalCases({ observe, root, waitFor, pause }) {
   // own navigation it is, whose window stays where the form is at work.
   const start = '<p id="text">start</p><a id="go" href="/field" data-hemx-boost>Field</a><a id="place" href="/field#spot" data-hemx-boost>Place</a>' +
     `${tall(1200)}<form id="search" action="/found" data-hemx-boost><input id="q" name="q"><button id="find">Find</button></form>`;
+  const shell = '<button id="shell" type="button">Shell</button>';
   const field = '<p id="text">field</p><input id="first" autofocus><input id="second" autofocus><p id="spot">spot</p><a id="home" href="/frame" data-hemx-boost>Home</a>';
-  await observe("arrival-autofocus", root(`<button id="shell" type="button">Shell</button>${content(start)}`), async (w, d) => {
+  await observe("arrival-autofocus", root(shell + content(start)), async (w, d) => {
     const go = steps(w, d);
     const asksForFocus = (id) => ["first", "second", "other"].includes(id);
     d.querySelector("#go").focus();
@@ -113,7 +114,7 @@ async function observeArrivalCases({ observe, root, waitFor, pause }) {
     return { byLink, throughHistory, placeTakesNoAutofocus: !asksForFocus(atPlace), ownForm,
       ownFormStays: Math.abs(w.scrollY - 700) < 100, diagnostics: w.observed.diagnostics };
   }, "0", (w) => serve(w, { "/frame": start, "/field": field,
-    "/found": `<p id="text">found</p>${tall(1200)}<form id="search" action="/found" data-hemx-boost><input id="q" name="q" value="x"><button id="find">Find</button></form><input id="other" autofocus>` }));
+    "/found": `<p id="text">found</p>${tall(1200)}<form id="search" action="/found" data-hemx-boost><input id="q" name="q" value="x"><button id="find">Find</button></form><input id="other" autofocus>` }, shell));
 
   // An island's inside is the island's. A press that activates nothing in it
   // is, for the browser, a press on the link or button around it, and so it

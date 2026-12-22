@@ -75,7 +75,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
   }, "0", w => {
     w.pageRequests = [];
     const page = (nav, content, title) => new Response(
-      `<!doctype html><main data-hemx-root><nav data-hemx-slot="nav">${nav}</nav><section data-hemx-slot="content"><p id="content">${content}</p></section></main>`,
+      `<!doctype html><main data-hemx-root data-hemx-build="0"><nav data-hemx-slot="nav">${nav}</nav><section data-hemx-slot="content"><p id="content">${content}</p></section></main>`,
       { headers: { "Content-Type": "text/html", "X-Hemx-Title": title, "X-Hemx-Fingerprint": "0" } });
     w.fetch = async (url, options) => {
       w.pageRequests.push({ url: String(url), headers: options.headers, credentials: options.credentials });
@@ -162,7 +162,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     return { requests: w.unmarkedRequests, diagnostics: w.observed.diagnostics };
   }, "0", w => {
     w.unmarkedRequests = [];
-    const page = text => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+    const page = text => new Response(`<main data-hemx-root data-hemx-build="0"><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
       { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
     w.fetch = async url => {
       const path = new URL(url, w.location.href).pathname;
@@ -291,7 +291,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     }, "0", w => {
       w.navSignals = {};
       const gate = new Promise(resolve => { w.releaseSlow = resolve; });
-      const page = (text, headers) => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+      const page = (text, headers) => new Response(`<main data-hemx-root data-hemx-build="0"><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
         { headers: { "Content-Type": "text/html", ...headers } });
       w.fetch = async (url, options) => {
         const name = new URL(url, w.location.href).pathname.slice(1);
@@ -299,7 +299,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
         if (name !== "slow") return page(name, { "X-Hemx-Fingerprint": "0" });
         if (slow === "body") {
           // Headers arrive at once; the body only after the newer navigation.
-          const text = new w.TextEncoder().encode(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">slow</p></div></main>`);
+          const text = new w.TextEncoder().encode(`<main data-hemx-root data-hemx-build="0"><div data-hemx-slot="content"><p id="text">slow</p></div></main>`);
           const body = new w.ReadableStream({ async pull(controller) { await gate; controller.enqueue(text); controller.close(); } });
           return new w.Response(body, { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
         }
@@ -327,7 +327,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
     await waitFor(() => w.location.pathname === "/frame" && d.querySelector("#text").textContent === "one, refetched", "history refetch");
     return { keepsFirstEntryState, state: w.history.state, diagnostics: w.observed.diagnostics };
   }, "0", w => {
-    const page = text => new Response(`<main data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
+    const page = text => new Response(`<main data-hemx-root data-hemx-build="0"><div data-hemx-slot="content"><p id="text">${text}</p></div></main>`,
       { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
     w.fetch = async url => page(new URL(url, w.location.href).pathname === "/two" ? "two" : "one, refetched");
   });
@@ -376,7 +376,7 @@ async function observeRuntimeCases({ observe, root, waitFor, pause }) {
   }, "0", w => {
     w.rootRequests = [];
     const page = text => new Response(
-      `<section id="second" data-hemx-root><div data-hemx-slot="content"><p id="text">${text}</p></div></section>`,
+      `<section id="second" data-hemx-root data-hemx-build="0"><div data-hemx-slot="content"><p id="text">${text}</p></div></section>`,
       { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
     w.fetch = async url => {
       const path = new URL(url, w.location.href).pathname;

@@ -245,14 +245,25 @@ fn inspect_wire_reports_the_decode_failure_and_accepts_canonical_batches() {
 fn builds_generated_handle_form_bodies() {
     let handle = hemx_core::Handle::<()>::new(7);
 
-    let body = hemx_test::handle_form_body(handle, &[("title", "hello world"), ("tag", "a&b")]);
-
-    assert_eq!(body, "__h=7&title=hello+world&tag=a%26b");
-    assert_eq!(
-        hemx_test::handle_form_body(handle, &[("AZaz09-_.~", "AZaz09-_.~ /é")],),
-        "__h=7&AZaz09-_.~=AZaz09-_.~+%2F%C3%A9"
+    let body = hemx_test::handle_form_body(
+        handle,
+        hemx_core::BuildFingerprint(9),
+        &[("title", "hello world"), ("tag", "a&b")],
     );
-    assert_eq!(hemx_test::unknown_handle_form_body(99), "__h=99");
+
+    assert_eq!(body, "__h=7&__b=9&title=hello+world&tag=a%26b");
+    assert_eq!(
+        hemx_test::handle_form_body(
+            handle,
+            hemx_core::BuildFingerprint(9),
+            &[("AZaz09-_.~", "AZaz09-_.~ /é")],
+        ),
+        "__h=7&__b=9&AZaz09-_.~=AZaz09-_.~+%2F%C3%A9"
+    );
+    assert_eq!(
+        hemx_test::unknown_handle_form_body(99, hemx_core::BuildFingerprint(9)),
+        "__h=99&__b=9"
+    );
 }
 
 #[test]

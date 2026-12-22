@@ -7,7 +7,7 @@ use axum::routing::get;
 use axum::Router;
 use hemplate::Hemplate;
 use hemx_axum::{
-    interactions, Form, InteractionForm, LedgerLimits, MemoryLedger, Native, PageResponse,
+    interactions, Form, InteractionForm, LedgerLimits, MemoryLedger, Native, PageResponse, Problem,
     RuntimeScript,
 };
 
@@ -74,10 +74,15 @@ pub fn app() -> Router {
     // extraction guards and handler run either way.
     let feedback = {
         let counter = counter.clone();
-        move |input: &InteractionForm, problem: &str| {
+        move |input: &InteractionForm, problem: Problem<'_>| {
             let mut page = Page::new(*counter.lock().expect("counter lock poisoned"));
             page.amount = input.value("amount").unwrap_or_default().to_owned();
-            page.problem = Some(format!("Enter a whole number from 0 to 255 ({problem})."));
+            page.problem = Some(match problem {
+                Problem::InvalidInput { reason } => {
+                    format!("Enter a whole number from 0 to 255 ({reason}).")
+                }
+                Problem::Refused(_) | Problem::Failed(_) => problem.to_string(),
+            });
             heml::render(&page)
         }
     };

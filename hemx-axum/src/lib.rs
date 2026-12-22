@@ -16,11 +16,16 @@ use std::future::Future;
 use std::pin::Pin;
 
 mod action;
+mod failure;
 mod forms;
 mod ledger;
 mod live;
 
 pub use action::{action, action_with_ledger, runtime_route, Native};
+pub use failure::{
+    Diagnostic, FailureStatus, HandlerErrorContext, HandlerFailure, IntoHandlerFailure,
+    NotAFailure, Problem, RefusalText,
+};
 pub use forms::{
     Form, FromInteractionForm, InteractionFile, InteractionForm, InteractionRequest,
     MultipartLimits,
@@ -77,6 +82,7 @@ pub struct PageRequest {
 /// unchecked string constructor and no separate fingerprint step to forget.
 ///
 /// ```compile_fail
+///
 /// let _ = hemx_axum::PageResponse::full(String::from("<main data-hemx-root></main>"));
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -192,22 +198,6 @@ pub enum InteractionFormRejection {
     InvalidHandle,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HandlerErrorContext {
-    pub handle_id: u32,
-    pub fingerprint: BuildFingerprint,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HandlerFailure {
-    Response { status: StatusCode, message: String },
-    Effects(EffectBatch),
-}
-
-pub trait IntoHandlerFailure {
-    fn into_handler_failure(self, context: HandlerErrorContext) -> HandlerFailure;
-}
-
 /// A handler failure stays a failure through dispatch, also when it carries
 /// effects: only the response to an enhanced request renders those effects
 /// (see [`DispatchRejection`]'s `IntoResponse`), while a native submission
@@ -220,12 +210,13 @@ fn map_handler_failure<E>(
 where
     E: IntoHandlerFailure,
 {
-    Err(DispatchRejection::HandlerError(error.into_handler_failure(
-        HandlerErrorContext {
+    Err(DispatchRejection::HandlerError {
+        failure: error.into_handler_failure(HandlerErrorContext {
             handle_id,
             fingerprint,
-        },
-    )))
+        }),
+        build: fingerprint,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -240,24 +231,12 @@ pub enum DispatchRejection {
         handle_id: u32,
         message: String,
     },
-    HandlerError(HandlerFailure),
-}
-
-impl HandlerFailure {
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::response(StatusCode::INTERNAL_SERVER_ERROR, message)
-    }
-
-    pub fn response(status: StatusCode, message: impl Into<String>) -> Self {
-        Self::Response {
-            status,
-            message: message.into(),
-        }
-    }
-
-    pub fn effects(effects: impl IntoEffect, context: HandlerErrorContext) -> Self {
-        Self::Effects(effects.into_batch(context.fingerprint))
-    }
+    /// The handler ran and refused or failed. `build` is the registry's; the
+    /// response to a refusal names it.
+    HandlerError {
+        failure: HandlerFailure,
+        build: BuildFingerprint,
+    },
 }
 
 impl EffectResponse {
@@ -1137,12 +1116,7 @@ impl IntoResponse for DispatchRejection {
                 format!("invalid hemx form for handle id {handle_id}: {message}"),
             )
                 .into_response(),
-            Self::HandlerError(HandlerFailure::Response { status, message }) => {
-                (status, message).into_response()
-            }
-            Self::HandlerError(HandlerFailure::Effects(batch)) => {
-                EffectResponse { batch }.into_response()
-            }
+            Self::HandlerError { failure, build } => failure.into_enhanced(build),
         }
     }
 }

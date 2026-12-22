@@ -103,7 +103,8 @@ window.
 `sse` streams are open-ended: when one ends, the browser's `EventSource`
 reconnects. For work that finishes, such as one job's progress, use
 `sse_until_done(batches)`: after the last batch it sends a `hemx-end` event and
-the runtime closes the connection for good. End the stream with an error instead
+the runtime closes the connection until a page answer renders the root's
+`data-hemx-sse` again. End the stream with an error instead
 (for example at shutdown) and no end event is sent, so the browser reconnects
 as usual.
 
@@ -138,10 +139,9 @@ then answers the runtime's enhanced request with effects and a plain form with
 `push(format!("/items/{id}"))` for a created item), else to `location`, a
 fixed same-origin path; never to a location taken from the request, such as
 `Referer`. A `Visit` must be a same-origin path or an HTTP(S) URL. Invalid
-input, and a handler failure (also one returning effects), render
-`feedback(input, problem)` as an HTML page with status **422** (a
-`HandlerFailure::Response` keeps its own status and message); render the same page with
-the submitted value, `aria-invalid` and an associated message. Effects are chosen only when `Accept` names `application/hemx` with a
+input, and every handler failure, render `feedback(input, problem)` as an HTML
+page: the same page with the submitted value, `aria-invalid` and an associated
+message. Effects are chosen only when `Accept` names `application/hemx` with a
 nonzero quality at least that of any HTML range. Applications do not inspect
 `Accept` themselves:
 
@@ -157,6 +157,42 @@ Router::new()
     )
     .merge(hemx_axum::runtime_route())
 ```
+
+
+### Saying no
+
+A handler that does not do what was asked returns an error whose
+`IntoHandlerFailure` names one of three cases. Each reaches both clients:
+
+| `HandlerFailure` | Browser runtime | Document |
+| --- | --- | --- |
+| `refused(status, text)` | `text` in the error outlet, `hemx:error` with `HEMX_REFUSED` | feedback page with `status` |
+| `refused_on_page(text, effects, context)` | the effects, such as a message beside the field | feedback page with 422 |
+| `internal(diagnostic)` | the general failure text; 500 | feedback page with 500 |
+
+A `RefusalText` is for the person, in their language. A `Diagnostic` is for
+whoever runs the application: it is the body of the 500 response, and no page
+shows it by itself. A `FailureStatus` is 4xx or 5xx; a status of success does
+not compile in a `const` and is an error from `TryFrom`.
+
+```rust,ignore
+const TAKEN: FailureStatus = FailureStatus::new(StatusCode::CONFLICT);
+
+impl IntoHandlerFailure for FollowError {
+    fn into_handler_failure(self, _: HandlerErrorContext) -> HandlerFailure {
+        match self {
+            Self::Known(locale) => HandlerFailure::refused(TAKEN, locale.source_is_known()),
+            Self::Store(error) => HandlerFailure::internal(error.to_string()),
+        }
+    }
+}
+```
+
+`feedback` receives a `Problem` and can word each case itself: `InvalidInput`
+with the reason the fields did not decode (English, unless a form value's own
+parse error says otherwise), `Refused` with the text, or `Failed` with the
+diagnostic, to log and not to show. Its `Display` is the English fallback and
+never contains a diagnostic.
 
 Use the **same validation and mutation operation** for native and enhanced
 requests. Decode and authorize the input, validate it, and mutate once; only then

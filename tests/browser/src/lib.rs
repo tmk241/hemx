@@ -512,6 +512,24 @@ pub fn cases() -> Value {
             heml::BUILD_FINGERPRINT,
         ),
     );
+    // A target no page of these cases has.
+    wires.insert(
+        "missing-target",
+        wire(
+            vec![hemx::advanced::Slot::<String>::new(4242).text("nowhere")],
+            BuildFingerprint(0),
+        ),
+    );
+    wires.insert(
+        "missing-then-text",
+        wire(
+            vec![
+                hemx::advanced::Slot::<String>::new(4242).text("nowhere"),
+                hemx::advanced::Slot::<String>::new(2).text("told"),
+            ],
+            BuildFingerprint(0),
+        ),
+    );
     wires.insert(
         "clear-field",
         wire(

@@ -2,13 +2,15 @@ use crate::{handle_form_body, inspect_html_document, inspect_html_fragment, try_
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::Router;
-use hemx_core::interaction::CONTENT_TYPE;
-use hemx_core::{Handle, WireError};
+use hemx_core::interaction::{CONTENT_TYPE, FINGERPRINT_HEADER, PARTIAL_HEADER};
+use hemx_core::{BuildFingerprint, Handle, WireError};
 use std::error::Error;
 use std::fmt;
 use tower::ServiceExt;
 
 const HTML_CONTENT_TYPE: &str = "text/html";
+const TEXT_CONTENT_TYPE: &str = "text/plain";
+const ENHANCED_ACCEPT: &str = "application/hemx, text/html";
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -20,6 +22,7 @@ pub fn request(method: Method, uri: impl Into<String>) -> RouterRequest {
         headers: HeaderMap::new(),
         body: Vec::new(),
         body_limit: DEFAULT_BODY_LIMIT,
+        build: None,
     }
 }
 
@@ -41,6 +44,7 @@ pub struct RouterRequest {
     headers: HeaderMap,
     body: Vec<u8>,
     body_limit: usize,
+    build: Option<BuildFingerprint>,
 }
 
 impl RouterRequest {
@@ -54,13 +58,32 @@ impl RouterRequest {
         self
     }
 
-    /// Set a URL-encoded Hemx interaction form body from a typed handle.
-    pub fn form<I>(mut self, handle: Handle<I>, fields: &[(&str, &str)]) -> Self {
+    /// Submit a generated form: its handle, the build that rendered it
+    /// (`heml::BUILD_FINGERPRINT`) and its fields, URL-encoded. An action answers
+    /// it as the native submission of a document; see [`enhanced`](Self::enhanced).
+    pub fn form<I>(
+        mut self,
+        handle: Handle<I>,
+        build: BuildFingerprint,
+        fields: &[(&str, &str)],
+    ) -> Self {
         self.headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static(FORM_CONTENT_TYPE),
         );
-        self.body = handle_form_body(handle, fields).into_bytes();
+        self.body = handle_form_body(handle, build, fields).into_bytes();
+        self.build = Some(build);
+        self
+    }
+
+    /// Ask as the browser runtime does: for effects or a partial page.
+    pub fn enhanced(mut self) -> Self {
+        self.headers.insert(
+            HeaderName::from_static(PARTIAL_HEADER),
+            HeaderValue::from_static("1"),
+        );
+        self.headers
+            .insert(header::ACCEPT, HeaderValue::from_static(ENHANCED_ACCEPT));
         self
     }
 
@@ -94,6 +117,7 @@ impl RouterRequest {
             status: parts.status,
             headers: parts.headers,
             body: bytes.to_vec(),
+            build: self.build,
         })
     }
 }
@@ -104,6 +128,7 @@ pub struct RouterResponse {
     status: StatusCode,
     headers: HeaderMap,
     body: Vec<u8>,
+    build: Option<BuildFingerprint>,
 }
 
 impl RouterResponse {
@@ -133,6 +158,22 @@ impl RouterResponse {
     pub fn effects(&self) -> Result<crate::EffectInspector, RouterTestError> {
         self.expect_content_type(CONTENT_TYPE)?;
         try_inspect_wire(&self.body).map_err(RouterTestError::Wire)
+    }
+
+    /// The words the browser runtime shows the person whose enhanced action was
+    /// refused. `None` for every other answer, also a failure whose body is no
+    /// refusal, such as a diagnostic: nobody gets to read that. A form of another
+    /// build is not refused either but stale, which the runtime words itself.
+    pub fn refusal(&self) -> Option<&str> {
+        let answered = self.headers.get(FINGERPRINT_HEADER)?;
+        let current = self
+            .build
+            .is_none_or(|build| answered.as_bytes() == build.0.to_string().as_bytes());
+        let refused = !self.status.is_success()
+            && current
+            && self.expect_content_type(TEXT_CONTENT_TYPE).is_ok();
+        let text = refused.then(|| self.text().ok()).flatten()?.trim();
+        (!text.is_empty()).then_some(text)
     }
 
     /// Parse a `text/html` response as a complete document.

@@ -16,11 +16,11 @@ use hemx_core::Html;
 use crate::ledger::{Claim, Ledger, Recorded, Token};
 use crate::{
     runtime_js, runtime_js_path, DispatchRejection, HandlerFailure, HandlerRegistry,
-    InteractionForm, InteractionRequest, PageResponse,
+    InteractionForm, InteractionRequest, PageResponse, Problem,
 };
 use hemx_core::interaction::{accepts_effects, native_location, LEDGER_HEADER, TOKEN_HEADER};
 
-type Feedback = dyn Fn(&InteractionForm, &str) -> Html + Send + Sync;
+type Feedback = dyn Fn(&InteractionForm, Problem<'_>) -> Html + Send + Sync;
 
 /// What a native submission of an action receives.
 ///
@@ -28,8 +28,8 @@ type Feedback = dyn Fn(&InteractionForm, &str) -> Html + Send + Sync;
 /// handler's effects declare, such as `push(format!("/items/{id}"))` for a
 /// created item, else to a fixed same-origin path; never to a location taken
 /// from the request. Invalid input, and a handler failure, render `feedback`
-/// from the submitted text fields and a message, with status 422 (a failure
-/// that declares a response keeps its status and message).
+/// from the submitted text fields and the [`Problem`]: with status 422, a
+/// refusal's own status, or 500 where the application failed.
 #[derive(Clone)]
 pub struct Native {
     location: &'static str,
@@ -45,7 +45,7 @@ impl Native {
     /// If `location` is not an absolute same-origin path.
     pub fn new(
         location: &'static str,
-        feedback: impl Fn(&InteractionForm, &str) -> Html + Send + Sync + 'static,
+        feedback: impl Fn(&InteractionForm, Problem<'_>) -> Html + Send + Sync + 'static,
     ) -> Self {
         assert!(
             same_origin_path(location),
@@ -206,15 +206,27 @@ async fn answer(
                 (StatusCode::INTERNAL_SERVER_ERROR, invalid.to_string()).into_response()
             }
         },
-        Err(DispatchRejection::InvalidForm { message, .. }) => feedback(native, &input, &message),
+        Err(DispatchRejection::InvalidForm { message, .. }) => feedback(
+            native,
+            &input,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Problem::InvalidInput { reason: &message },
+        ),
         // A handler failure is feedback for a document too, never a success.
-        // Its effects are for the browser runtime, which a document cannot run;
-        // a declared response keeps its status and message.
-        Err(DispatchRejection::HandlerError(HandlerFailure::Effects(_))) => {
-            feedback(native, &input, "the action could not be completed")
-        }
-        Err(DispatchRejection::HandlerError(HandlerFailure::Response { status, message })) => {
-            feedback_with_status(native, &input, status, &message)
+        // Effects are for the browser runtime, which a document cannot run, so
+        // such a refusal says in words what a document shows instead.
+        Err(DispatchRejection::HandlerError { failure, .. }) => {
+            let (status, problem) = match &failure {
+                HandlerFailure::Refused { status, text } => (status.get(), Problem::Refused(text)),
+                HandlerFailure::RefusedOnPage { text, .. } => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, Problem::Refused(text))
+                }
+                HandlerFailure::Internal(diagnostic) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Problem::Failed(diagnostic),
+                ),
+            };
+            feedback(native, &input, status, problem)
         }
         Err(rejection) => rejection.into_response(),
     }
@@ -242,19 +254,15 @@ pub(super) async fn record_action(
     ledger.record(token, recorded).await
 }
 
-fn feedback(native: &Native, input: &InteractionForm, message: &str) -> Response {
-    feedback_with_status(native, input, StatusCode::UNPROCESSABLE_ENTITY, message)
-}
-
-fn feedback_with_status(
+fn feedback(
     native: &Native,
     input: &InteractionForm,
     status: StatusCode,
-    message: &str,
+    problem: Problem<'_>,
 ) -> Response {
     (
         status,
-        PageResponse::full((native.feedback)(input, message)),
+        PageResponse::full((native.feedback)(input, problem)),
     )
         .into_response()
 }

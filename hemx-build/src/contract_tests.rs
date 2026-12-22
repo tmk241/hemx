@@ -2,6 +2,7 @@
 // Each builder explicitly disables formatting; lib.rs owns format enforcement tests.
 use super::*;
 use crate::artifact::{Resources, SlotRole};
+use crate::names::slot_path;
 use std::process::{Command, Output};
 
 fn inspect(source: &str) -> io::Result<Resources> {
@@ -204,7 +205,11 @@ fn slot_roles_are_explicit_and_conflicts_fail_closed() {
         ),
     ] {
         let resources = inspect(source).unwrap();
-        assert_eq!(resources.slots["rows"].role, role, "{source}");
+        assert_eq!(
+            resources.slots[&slot_path("roles", "rows")].role,
+            role,
+            "{source}"
+        );
     }
 
     for source in [
@@ -244,7 +249,7 @@ fn slot_roles_are_explicit_and_conflicts_fail_closed() {
         }]
     );
 
-    // Complete-table lowering depends on the existing global collision contract.
+    // Two templates may name a slot alike: each has its own module and ID.
     let mut collisions = inspect(r#"<section data-hemx-slot="shared"></section>"#).unwrap();
     let other = Path::new("templates/other.heml");
     let surface = surface_for_heml_source(
@@ -252,19 +257,46 @@ fn slot_roles_are_explicit_and_conflicts_fail_closed() {
         r#"<section data-hemx-slot="shared"></section>"#.into(),
     )
     .unwrap();
-    let error = collisions
+    collisions
         .add_surface(Path::new("templates"), other, &surface)
-        .unwrap_err();
+        .unwrap();
+    let shared = |module: &str| collisions.slots[&slot_path(module, "shared")].id;
+    assert_ne!(shared("roles"), shared("other"));
+    let generated = collisions.generated_rs();
+    for module in ["roles", "other"] {
+        assert!(generated.contains(&format!("pub mod {module} {{")));
+    }
     assert_eq!(
-        error.to_string(),
-        "duplicate generated identifier `shared` for `roles.heml::shared` and `other.heml::shared`; resource names must be unique across all templates of one build for each resource kind; rename one"
+        generated
+            .matches("pub const shared: SlotTarget<::std::string::String>")
+            .count(),
+        2
+    );
+
+    // Templates of one name in two directories share a module, where the name
+    // would stand for two slots.
+    let nested = Path::new("templates/admin/other.heml");
+    let error = collisions
+        .add_surface(Path::new("templates"), nested, &surface)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "duplicate slot `shared` in template module `other`, from `other.heml::shared` and `admin/other.heml::shared`"
+        ),
+        "{error}"
     );
 
     let ordinary = inspect(r#"<section data-hemx-slot="rows"></section>"#).unwrap();
     let row = inspect(r#"<section data-hemx-slot="rows" data-hemx-key="7"></section>"#).unwrap();
     let collection = inspect(r#"<section data-hemx-collection="rows"></section>"#).unwrap();
-    assert_eq!(ordinary.slots["rows"].id, row.slots["rows"].id);
-    assert_eq!(row.slots["rows"].id, collection.slots["rows"].id);
+    assert_eq!(
+        ordinary.slots[&slot_path("roles", "rows")].id,
+        row.slots[&slot_path("roles", "rows")].id
+    );
+    assert_eq!(
+        row.slots[&slot_path("roles", "rows")].id,
+        collection.slots[&slot_path("roles", "rows")].id
+    );
     assert_ne!(ordinary.fingerprint_parts(), row.fingerprint_parts());
     assert_ne!(row.fingerprint_parts(), collection.fingerprint_parts());
     assert_ne!(ordinary.fingerprint_parts(), collection.fingerprint_parts());
@@ -836,10 +868,7 @@ fn supplied_and_discovered_paths_share_a_checkout_independent_identity() {
         assert_eq!(pair[0], pair[1]);
     }
     assert!(!String::from_utf8_lossy(&artifacts[0].0).contains(&base.display().to_string()));
-    assert!(
-        artifact::canonical_symbol(Path::new("templates"), Path::new("outside.heml"), "body")
-            .is_err()
-    );
+    assert!(names::Symbol::of(Path::new("templates"), Path::new("outside.heml"), "body").is_err());
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -883,10 +912,14 @@ fn h_key_requires_a_loop_and_is_only_inference_metadata() {
         r#"<li h-for="row in &self.rows" h-key="row.id" data-hemx-slot="row" +data-hemx-key="row.id"></li>"#,
     ] {
         let resources = inspect(source).unwrap();
-        assert_eq!(resources.slots["row"].role, SlotRole::Row);
+        assert_eq!(
+            resources.slots[&slot_path("roles", "row")].role,
+            SlotRole::Row
+        );
         let surface =
             surface_for_heml_source(Path::new("templates/roles.heml"), source.into()).unwrap();
-        let transform = transform::template_transform(&resources, 1, source, &surface);
+        let transform =
+            transform::template_transform(&resources, &"roles".into(), 1, source, &surface);
         assert!(transform
             .edits
             .iter()

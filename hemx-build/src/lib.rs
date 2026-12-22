@@ -14,6 +14,7 @@ mod artifact;
 mod authoring;
 #[cfg(test)]
 mod contract_tests;
+mod names;
 mod rust_source;
 mod transform;
 
@@ -361,7 +362,8 @@ impl AppBuilder {
                         ),
                     )
                 })?;
-                Ok((relative.to_path_buf(), source, surface))
+                let module = names::TemplateModule::of(&self.template_dir, path)?;
+                Ok((relative.to_path_buf(), module, source, surface))
             })
             .collect::<io::Result<Vec<_>>>()?;
 
@@ -375,8 +377,9 @@ impl AppBuilder {
         // so plain rendering already yields final markers and action fields.
         let transforms = out_dir.join("hemplate-transform");
         let fingerprint = hemx_core::BuildFingerprint::from_parts(&resources.fingerprint_parts()).0;
-        for (relative, source, surface) in &templates {
-            let transform = transform::template_transform(&resources, fingerprint, source, surface);
+        for (relative, module, source, surface) in &templates {
+            let transform =
+                transform::template_transform(&resources, module, fingerprint, source, surface);
             let encoded = transform
                 .encode()
                 .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
@@ -413,6 +416,7 @@ pub fn app() -> AppBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::slot_path;
     // Older resource/diagnostic fixtures exercise template semantics, not layout;
     // their builders explicitly opt out. The format tests below use the default.
     use crate::artifact::*;
@@ -641,10 +645,10 @@ mod tests {
 
     #[test]
     fn identifier_and_literal_helpers_fail_closed_at_boundaries() {
-        assert_eq!(rust_ident("alpha_9"), Some("alpha_9".into()));
+        assert_eq!(names::RustIdent::parse("alpha_9"), Some("alpha_9".into()));
         for invalid in ["", "9alpha", "alpha-beta", "alpha beta", "alphaé"] {
             assert_eq!(
-                rust_ident(invalid),
+                names::RustIdent::parse(invalid),
                 None,
                 "accepted Rust identifier {invalid:?}"
             );
@@ -658,28 +662,29 @@ mod tests {
         assert_eq!(rust_str_opt(None), "None");
         assert_eq!(rust_str_opt(Some("a\n\"b\\c")), "Some(\"a\\n\\\"b\\\\c\")");
         assert_eq!(
-            canonical_symbol(
+            names::Symbol::of(
                 Path::new("templates"),
                 Path::new("templates/nested/panel.heml"),
                 "save",
             )
             .unwrap(),
-            "nested/panel.heml::save"
+            "nested/panel.heml::save".into()
         );
 
         let root = Path::new("templates");
         assert_eq!(
-            component_ident(root, Path::new("templates/nested/profile_card.heml")).unwrap(),
-            "profile_card"
+            names::TemplateModule::of(root, Path::new("templates/nested/profile_card.heml"))
+                .unwrap(),
+            "profile_card".into()
         );
         assert_eq!(
-            component_ident(root, Path::new("templates/9bad.heml"))
+            names::TemplateModule::of(root, Path::new("templates/9bad.heml"))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
         );
         assert_eq!(
-            component_ident(root, Path::new("outside.heml"))
+            names::TemplateModule::of(root, Path::new("outside.heml"))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
@@ -740,7 +745,7 @@ mod tests {
             )
             .unwrap_err()
             .to_string(),
-            "duplicate generated identifier `summary` for `panel.heml::summary` and `other.heml::summary`; resource names must be unique across all templates of one build for each resource kind; rename one"
+            "duplicate generated identifier `summary` for `panel.heml::summary` and `other.heml::summary`; form and handle names must be unique across all templates of one build; rename one"
         );
 
         let invalid_surface = surface_for_heml_source(
@@ -785,7 +790,7 @@ mod tests {
                     )
                     .unwrap_err()
                     .to_string(),
-                "duplicate generated identifier `shared` for `first.heml::shared` and `second.heml::shared`; resource names must be unique across all templates of one build for each resource kind; rename one",
+                "duplicate generated identifier `shared` for `first.heml::shared` and `second.heml::shared`; form and handle names must be unique across all templates of one build; rename one",
                 "{kind} collision must propagate"
             );
         }
@@ -812,7 +817,9 @@ mod tests {
             let invalid =
                 PathBuf::from("templates").join(std::ffi::OsStr::from_bytes(b"\xff.heml"));
             assert_eq!(
-                component_ident(root, &invalid).unwrap_err().kind(),
+                names::TemplateModule::of(root, &invalid)
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::InvalidData
             );
         }
@@ -839,7 +846,7 @@ mod tests {
         let mut resources = Resources::default();
         resources
             .slots
-            .insert("slot".into(), resource("slot", "page", 11));
+            .insert(slot_path("page", "slot"), resource("slot", "page", 11));
         resources
             .handles
             .insert("save".into(), resource("save", "page", 12));
@@ -917,19 +924,19 @@ mod tests {
 
         let mut row_slot = resource("row", "row", 21);
         row_slot.role = SlotRole::Row;
-        resources.slots.insert("row".into(), row_slot);
+        resources.slots.insert(slot_path("row", "row"), row_slot);
         resources
             .handles
             .insert("edit".into(), resource("edit", "row", 22));
         resources
             .slots
-            .insert("child".into(), resource("child", "page", 24));
+            .insert(slot_path("page", "child"), resource("child", "page", 24));
         resources
             .handles
             .insert("child_handle".into(), resource("child_handle", "child", 25));
         resources
             .slots
-            .insert("shared".into(), resource("shared", "page", 26));
+            .insert(slot_path("page", "shared"), resource("shared", "page", 26));
         resources
             .handles
             .insert("shared".into(), resource("shared", "page", 27));
@@ -957,9 +964,9 @@ mod tests {
         }
         for (component, name) in [("page", "click"), ("row", "click"), ("z", "submit")] {
             resources.events.insert(
-                format!("{component}::{name}"),
+                format!("{component}::{name}").as_str().into(),
                 EventToken {
-                    symbol: format!("{component}::{name}"),
+                    symbol: format!("{component}::{name}").as_str().into(),
                     ident: name.into(),
                     component: component.into(),
                     name: name.into(),
@@ -978,12 +985,12 @@ mod tests {
         let canonical_syms = resources.syms();
         assert_eq!(
             stable_id("generated-rs", &canonical_generated),
-            1_379_375_047,
+            3_337_218_997,
             "canonical generated Rust changed"
         );
         assert_eq!(
             stable_id("generated-syms", &canonical_syms),
-            2_299_561_723,
+            3_415_919_171,
             "canonical symbol manifest changed"
         );
     }
@@ -1558,7 +1565,7 @@ mod tests {
             .run()
             .unwrap_err();
         assert_eq!(form_error.kind(), io::ErrorKind::InvalidData);
-        assert!(form_error.to_string().contains("b.heml: bytes 32..56: duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`; resource names must be unique across all templates of one build for each resource kind; rename one"));
+        assert!(form_error.to_string().contains("b.heml: bytes 32..56: duplicate generated identifier `profile` for `a.heml::profile` and `b.heml::profile`; form and handle names must be unique across all templates of one build; rename one"));
 
         std::fs::remove_file(templates.join("b.heml")).unwrap();
         std::fs::write(
@@ -2669,7 +2676,8 @@ fn main() {{
         resources
             .add_surface(Path::new("templates"), path, &surface)
             .unwrap();
-        let transform = transform::template_transform(&resources, 4242, source, &surface);
+        let transform =
+            transform::template_transform(&resources, &"todo".into(), 4242, source, &surface);
         assert_eq!(
             transform.source_hash,
             hemplate_core::transform::source_hash(source)
@@ -2683,7 +2691,7 @@ fn main() {{
         assert!(html.contains(&format!(r#"data-hemx-action="{create}""#)));
         assert!(html.contains(&format!(
             r#"data-hemx-resource="{}""#,
-            resources.slots["row"].id
+            resources.slots[&slot_path("todo", "row")].id
         )));
         assert!(html.contains(r#"data-hemx-key="7""#));
         for unchanged in [

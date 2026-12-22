@@ -1,5 +1,5 @@
 use super::*;
-use crate::artifact::rust_ident;
+use crate::names::RustIdent;
 
 #[derive(Debug, Clone)]
 pub(super) struct RustStructFact {
@@ -182,14 +182,14 @@ pub(super) fn loop_locals_for_surface(
 
 pub(super) fn h_for_local_and_self_field(value: &str) -> Option<(String, String)> {
     let (local, expr) = value.split_once(" in ")?;
-    let local = rust_ident(local.trim())?;
+    let local = RustIdent::parse(local.trim())?;
     let expr = expr.trim().strip_prefix('&').unwrap_or(expr.trim()).trim();
     let field = expr
         .strip_prefix("self.")?
         .split(['.', '(', '['])
         .next()
         .filter(|field| !field.is_empty())?;
-    Some((local, field.to_owned()))
+    Some((local.to_string(), field.to_owned()))
 }
 
 pub(super) fn vec_element_type(type_name: &str) -> Option<String> {

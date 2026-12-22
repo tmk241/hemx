@@ -126,13 +126,12 @@ field. `data-hemx-ws` is rejected: Hemx streams server updates with
 
 A form or slot may render more than once on a page. Apart in keyed rows or in
 separate roots, each instance is addressable. Rendered twice in one scope (one
-form per action of a row, or a confirmation component included twice) inside a
-slot or row, the page still loads, and updates of that slot or row, including
-boosted navigation, pair the instances by position. What names such a resource
-itself fails as ambiguous, because it names no single element: an effect
-(`form.field.clear()`, `slot.put(..)`), or a page update in which it is the
-outermost resource rather than content of an enclosing one. Give instances
-that must be addressed their own name or a keyed row.
+form per action of a row, or a confirmation component included twice), the page
+still loads, and boosted navigation and updates of a slot or row around them
+pair the instances by position. Only what names such a resource itself fails as
+ambiguous, because it names no single element: an effect
+(`form.field.clear()`, `slot.put(..)`), or an HTML answer without a root. Give
+instances that must be addressed their own name or a keyed row.
 
 Collections require non-void elements. Reusing one resource name with different
 roles is an error, rather than an implicit upgrade. Repeated collection instances
@@ -164,10 +163,15 @@ trusted raw HTML keep any marker-like text unchanged. Resource names must be
 static; `+data-hemx-slot` and the other dynamic spellings are rejected. A
 handled form needs a closing tag (`<form ...></form>`) to hold its fields; a
 self-closing `<form .../>` is rejected.
-Resource names must be unique across all templates of one build for each resource
-kind, even though resources are exported under separate template modules. A
-collision names both templates: rename one resource. Ambiguous names are never
-guessed or assigned fallback IDs.
+
+Slot and collection names belong to their template: Rust reaches them through
+its module (`heml::inbox::rows`), so every template may have its own `rows`.
+Only templates of one file name in two directories share a module, and with it
+the names in it. Form and handle names must be unique across all templates of
+one build, because `#[hemx::form("save")]` and `#[hemx::handler] fn save` name
+them alone. A collision names both templates; ambiguous names are never guessed
+or assigned fallback IDs.
+
 Rust keywords, `_`, and names colliding with generated items (such as the handle
 table `ALL_IDS` or form `_FIELDS` / `_CONTRACT` constants) are build errors with
 template-source diagnostics. Distinct symbols that collide at the numeric ID

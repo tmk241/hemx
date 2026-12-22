@@ -5,8 +5,11 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{get, post};
 use axum::Router;
-use hemx_axum::{EffectResponse, InteractionForm, CONTENT_TYPE};
-use hemx_core::{BuildFingerprint, Handle, Slot};
+use hemx_axum::{
+    action, interactions, EffectResponse, FailureStatus, HandlerErrorContext, HandlerFailure,
+    InteractionForm, IntoHandlerFailure, Native, CONTENT_TYPE,
+};
+use hemx_core::{BuildFingerprint, Handle, Html as Page, Slot};
 
 async fn effects() -> EffectResponse {
     EffectResponse::new(
@@ -129,7 +132,11 @@ async fn structurally_inspects_document_and_fragment_responses() {
 #[tokio::test]
 async fn builds_urlencoded_interaction_forms_from_typed_handles() {
     let response = hemx_test::axum::post("/form")
-        .form(Handle::<()>::new(17), &[("title", "one & two")])
+        .form(
+            Handle::<()>::new(17),
+            BuildFingerprint(9),
+            &[("title", "one & two")],
+        )
         .send(router())
         .await
         .unwrap();
@@ -179,4 +186,80 @@ impl hemx_core::GeneratedTarget for GeneratedSlot {
     fn __hemx_resource_id(self) -> hemx_core::ResourceId {
         Slot::<()>::new(1).id()
     }
+}
+
+const BUILD: BuildFingerprint = BuildFingerprint(9);
+const SAVE: Handle<()> = Handle::new(7);
+const TAKE: Handle<()> = Handle::new(8);
+const BREAK: Handle<()> = Handle::new(9);
+
+enum Failed {
+    Taken,
+    Broken,
+}
+
+impl IntoHandlerFailure for Failed {
+    fn into_handler_failure(self, _: HandlerErrorContext) -> HandlerFailure {
+        match self {
+            Self::Taken => HandlerFailure::refused(
+                FailureStatus::new(StatusCode::CONFLICT),
+                "This name is taken.",
+            ),
+            Self::Broken => HandlerFailure::internal("disk 3 is full"),
+        }
+    }
+}
+
+fn actions() -> Router {
+    let registry = interactions(BUILD)
+        .on(SAVE, |_| Slot::<()>::new(1).text("saved"))
+        .on_state_result(TAKE, (), |(): ()| Err::<(), _>(Failed::Taken))
+        .on_state_result(BREAK, (), |(): ()| Err::<(), _>(Failed::Broken));
+    let native = Native::new("/saved", |_, problem| {
+        Page::__rendered(format!("<p role=\"alert\">{problem}</p>"), BUILD)
+    });
+    Router::new().route("/", action(registry, native))
+}
+
+#[tokio::test]
+async fn submits_a_generated_form_as_a_document_and_as_the_runtime() {
+    let submit = |handle, build| hemx_test::axum::post("/").form(handle, build, &[]);
+
+    let document = submit(SAVE, BUILD).send(actions()).await.unwrap();
+    assert_eq!(document.status(), StatusCode::SEE_OTHER);
+    assert_eq!(document.headers()[header::LOCATION], "/saved");
+    let enhanced = submit(SAVE, BUILD)
+        .enhanced()
+        .send(actions())
+        .await
+        .unwrap();
+    assert_eq!(enhanced.effects().unwrap().op_count(), 1);
+    assert_eq!(enhanced.refusal(), None);
+
+    let refused = submit(TAKE, BUILD)
+        .enhanced()
+        .send(actions())
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(refused.refusal(), Some("This name is taken."));
+    let broken = submit(BREAK, BUILD)
+        .enhanced()
+        .send(actions())
+        .await
+        .unwrap();
+    assert_eq!(broken.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(broken.refusal(), None, "a diagnostic is for nobody to read");
+
+    let stale = submit(SAVE, BuildFingerprint(8))
+        .enhanced()
+        .send(actions())
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.refusal(),
+        None,
+        "the runtime words a stale page itself"
+    );
 }

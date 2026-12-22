@@ -114,49 +114,63 @@ browser runtime; the template includes it through the typed `RuntimeScript`.
 
 Every Hemx package (`hemx`, `hemx-core`, `hemx-derive`, `hemx-build`, `hemx-js`,
 `hemx-axum`, `hemx-test`) is released under one version and pins the others
-exactly, so generated code, browser runtime and adapter always agree. Hemx 0.10
-uses Hemplate 0.6. There is no compatibility across releases: update all of
+exactly, so generated code, browser runtime and adapter always agree. Hemx 0.11
+uses Hemplate 0.7. There is no compatibility across releases: update all of
 them, rebuild templates, server and runtime together.
 
 ```toml
 [dependencies]
-hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
-hemx = "0.10.0"
-hemx-axum = "0.10.0"
+hemplate = "0.7.0"
+hemx = "0.11.0"
+hemx-axum = "0.11.0"
 
 [build-dependencies]
-hemx-build = "0.10.0"
+hemx-build = "0.11.0"
 ```
 
-## Changes in 0.10
+## Changes in 0.11
 
-Since 0.9.1:
+Since 0.10.0:
 
-- **How a page arrives.** A partial navigation to another page shows it from
-  its top and gives the focus to its `autofocus` element, as a loaded page
-  does; a form that navigates while it holds the focus, such as a search
-  following typing, stays as it stands. A page reached through history
-  returns to where its window stood when it was left, also when the page
-  shown in between was shorter.
-- **Islands in links and triggers.** A press inside an island that activates
-  nothing there counts for the boosted link or generated trigger around it,
-  as it does for the browser; before, the link was followed by a full page
-  load. A press on interactive content of the island stays the island's, and
-  its code keeps any other press with `preventDefault()`.
-- **Navigation without `moveBefore` (Safari).** A navigation to another page
-  no longer fails when a node that holds the focus, a selection or playing
-  media has to move: the node is put in again without that state. Updates of
-  the page shown still refuse to lose it.
-- **Service workers.** `hemx::interaction::RequestSite` is now an enum:
-  `RequestSite::Http { sec_fetch_site, origins, host }` for a server, and
-  `RequestSite::ServiceWorker { navigation }` for a service worker, which
-  sees neither `Sec-Fetch-Site` nor `Origin` and may admit only requests that
-  are no navigation. Read as an HTTP request, a form of another site passed
-  there.
+- **A page answer updates the whole root**, attributes included. Before, a
+  partial navigation replaced only slots and forms, so text beside them went on
+  saying what the previous page said, and repeated forms without a slot around
+  them made it fail. A slot around the whole page is no longer needed.
+- **Pages are shown whatever their status.** A boosted link to a page that
+  answers 404 shows that page: in the root if its build rendered it, else by
+  the browser.
+- **Refusals reach the person.** The runtime shows the text of
+  `HandlerFailure::refused` in the error outlet and reports `HEMX_REFUSED`.
+- **One error event.** A missing effect target and a mistake in a root's
+  attributes are `hemx:error` like every other failure, so every text in an
+  outlet can be translated. An answer whose asking element has left the page
+  ends without an error.
+- **`hemx:applied`** tells when an answer is in place, and who asked for it. An
+  action ends in exactly one of it and `hemx:error`: a lost attempt that its
+  ledger resend recovers is no longer reported as a failure.
+- **A finished stream** opens again when a page answer renders its address again.
+- **Slot names** need to be unique only within their template.
 
-**Breaking:** `RequestSite` changed from a struct to that enum and has no
-`Default`; an HTTP adapter writes `RequestSite::Http { .. }`. The mark on history entries is one
-key now, `hemx: { root, entry }`, instead of `hemx: true` and `root`.
+**Breaking:**
+
+- `HandlerFailure` has the variants `Refused`, `RefusedOnPage` and `Internal`.
+  `HandlerFailure::response(status, text)` is `refused(FailureStatus, text)`,
+  and `effects(effects, context)` is `refused_on_page(text, effects, context)`,
+  whose `text` a document shows. `DispatchRejection::HandlerError` has the fields
+  `failure` and `build`.
+- `Native::new` passes its feedback a `Problem` instead of a `&str`.
+- The events `hemx:missing-target`, `hemx:missing-content-slot`,
+  `hemx:events-error`, `hemx:polling-error` and `hemx:revealed-error` are
+  `hemx:error`. `hemx:sse-error` tells only of a lost connection.
+- A root is recognized by its element, its name and its `id` together. Pages that
+  differ outside the root need different roots.
+- In `hemx-test`, `form`, `handle_form_body` and `unknown_handle_form_body` take the
+  build fingerprint, without which an action refuses the submission as stale. `enhanced()` submits as the
+  browser runtime does and `refusal()` reads what it would show.
+- HTML given to `applyHtml` that contains the root must carry its
+  `data-hemx-build`, as `heml::render` writes it.
+- Elements of a root that only a script added are gone after a navigation, as
+  those in a slot always were. Keep them in an island.
 
 Hemx and Hemplate crates must come from the same release; there is no
 compatibility across releases.

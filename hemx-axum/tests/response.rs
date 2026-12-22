@@ -675,7 +675,11 @@ struct UiFailure;
 
 impl IntoHandlerFailure for UiFailure {
     fn into_handler_failure(self, context: HandlerErrorContext) -> HandlerFailure {
-        HandlerFailure::effects(Slot::<String>::new(3).text("try again"), context)
+        HandlerFailure::refused_on_page(
+            "not saved",
+            Slot::<String>::new(3).text("try again"),
+            context,
+        )
     }
 }
 
@@ -736,10 +740,10 @@ async fn interaction_request_reports_async_result_handler_errors() {
 
     assert_eq!(
         error,
-        DispatchRejection::HandlerError(HandlerFailure::Response {
-            status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            message: "database unavailable".to_owned(),
-        })
+        DispatchRejection::HandlerError {
+            failure: HandlerFailure::internal("database unavailable"),
+            build: BuildFingerprint(4),
+        }
     );
 }
 
@@ -775,7 +779,11 @@ async fn interaction_request_maps_async_result_errors_to_effects() {
 /// A failure carrying effects stays a failure, and the enhanced response to
 /// it is those effects.
 async fn assert_failure_effects(rejection: DispatchRejection, effect: Effect) {
-    let DispatchRejection::HandlerError(HandlerFailure::Effects(batch)) = &rejection else {
+    let DispatchRejection::HandlerError {
+        failure: HandlerFailure::RefusedOnPage { batch, .. },
+        ..
+    } = &rejection
+    else {
         panic!("expected a failure with effects, got {rejection:?}");
     };
     assert_eq!(batch.ops, vec![effect]);
@@ -960,7 +968,10 @@ async fn state_result_registration_paths_preserve_state_form_and_failures() {
         .unwrap_err();
     assert_eq!(
         error,
-        DispatchRejection::HandlerError(HandlerFailure::internal("database unavailable"))
+        DispatchRejection::HandlerError {
+            failure: HandlerFailure::internal("database unavailable"),
+            build: BuildFingerprint(88),
+        }
     );
     assert!(registry
         .dispatch_async(
@@ -1069,10 +1080,13 @@ async fn effect_and_dispatch_responses_preserve_status_wire_and_diagnostics() {
             "invalid hemx form for handle id 9: missing title",
         ),
         (
-            DispatchRejection::HandlerError(HandlerFailure::Response {
-                status: StatusCode::CONFLICT,
-                message: "stale".into(),
-            }),
+            DispatchRejection::HandlerError {
+                failure: HandlerFailure::refused(
+                    hemx_axum::FailureStatus::new(StatusCode::CONFLICT),
+                    "stale",
+                ),
+                build: BuildFingerprint(9),
+            },
             StatusCode::CONFLICT,
             "stale",
         ),
@@ -1085,7 +1099,14 @@ async fn effect_and_dispatch_responses_preserve_status_wire_and_diagnostics() {
         );
     }
 
-    let response = DispatchRejection::HandlerError(HandlerFailure::Effects(batch)).into_response();
+    let response = DispatchRejection::HandlerError {
+        failure: HandlerFailure::RefusedOnPage {
+            text: hemx_axum::RefusalText::new("not saved"),
+            batch,
+        },
+        build: BuildFingerprint(9),
+    }
+    .into_response();
     assert_eq!(response.headers()[header::CONTENT_TYPE], CONTENT_TYPE);
 }
 

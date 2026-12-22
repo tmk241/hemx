@@ -11,8 +11,10 @@ async function observePageCases({ observe, root, waitFor, pause }) {
     });
     return calls;
   }
-  const answer = (w, body) => new w.Response(`<!doctype html><main data-hemx-root>${body}</main>`,
+  const answer = (w, body) => new w.Response(`<!doctype html><main data-hemx-root data-hemx-build="0">${body}</main>`,
     { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
+  // An answer without a root is a part: it updates the resources it holds.
+  const part = (w, body) => new w.Response(body, { headers: { "Content-Type": "text/html", "X-Hemx-Fingerprint": "0" } });
   const far = '<p id="place" style="margin-top:3000px">place</p>';
 
   // A link to a place on the page already shown is the browser's own
@@ -68,24 +70,28 @@ async function observePageCases({ observe, root, waitFor, pause }) {
   // asking form's element (same id), so only cancelling tells the answers apart.
   const paged = (text, action) => `<div data-hemx-resource="4"><form id="poll" method="post" action="${action}" data-hemx-action="7"><button id="ask">Ask</button></form>` +
     `<button id="late" type="button" data-hemx-action="9" data-hemx-debounce="80ms">Late</button><p id="text" data-hemx-resource="6">${text}</p></div>`;
-  await observe("page-leave-cancels", root('<a id="go" href="/page-two" data-hemx-boost>Go</a>' +
-    '<form id="shell" method="post" action="/shell" data-hemx-action="8"><button id="keep">Keep</button></form><p id="note" data-hemx-resource="5">shell</p>' +
-    paged("one", "/poll")), async (w, d) => {
+  // What the templates name (slots, rows, forms) is the page; the shell around
+  // them goes on, except for an element the next page no longer has.
+  const around = (extra) => '<a id="go" href="/page-two" data-hemx-boost>Go</a>' + extra +
+    '<form id="shell" method="post" action="/shell" data-hemx-action="8"><button id="keep">Keep</button></form><p id="note" data-hemx-resource="5">shell</p>';
+  const once = '<button id="once" type="button" data-hemx-action="6" data-hemx-param-only="one">Once</button>';
+  await observe("page-leave-cancels", root(around(once) + paged("one", "/poll")), async (w, d) => {
     const call = (path) => w.calls.find((candidate) => candidate.path === path);
     const poll = d.querySelector("#poll");
     d.querySelector("#ask").click();
     d.querySelector("#keep").click();
+    d.querySelector("#once").click();
     d.querySelector("#late").click();
-    await waitFor(() => call("/poll") && call("/shell"), "held requests");
+    await waitFor(() => call("/poll") && call("/shell") && call("/frame"), "held requests");
     d.querySelector("#go").click();
     await waitFor(() => call("/page-two"), "navigation request");
-    call("/page-two").resolve(answer(w, paged("two", "/other")));
+    call("/page-two").resolve(answer(w, around("") + paged("two", "/other")));
     await waitFor(() => w.location.pathname === "/page-two" && d.querySelector("#text").textContent === "two", "navigation");
     const kept = d.querySelector("#poll") === poll;
-    const aborted = { poll: call("/poll").signal.aborted, shell: call("/shell").signal.aborted };
+    const aborted = { poll: call("/poll").signal.aborted, shell: call("/shell").signal.aborted, removed: call("/frame").signal.aborted };
     // Let the cancelled transport answer anyway: none of it may reach the page.
-    call("/poll").resolve(answer(w, '<p id="text" data-hemx-resource="6">stale</p>'));
-    call("/shell").resolve(answer(w, '<p id="note" data-hemx-resource="5">kept</p>'));
+    call("/poll").resolve(part(w, '<p id="text" data-hemx-resource="6">stale</p>'));
+    call("/shell").resolve(part(w, '<p id="note" data-hemx-resource="5">kept</p>'));
     await waitFor(() => d.querySelector("#note").textContent === "kept", "the shell's answer");
     await pause(200); // The debounced send would start in this window.
     return { kept, aborted, text: d.querySelector("#text").textContent,

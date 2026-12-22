@@ -5,13 +5,16 @@
 //! Interpolated text and trusted raw HTML therefore reach the output unchanged.
 
 use super::*;
-use crate::artifact::{Resources, SlotRole};
+use crate::artifact::{static_attr, Resources, SlotRole};
+use crate::names::{RustIdent, SlotPath, TemplateModule};
 use hemplate_core::surface::SurfaceNode;
 use hemplate_core::transform::{source_hash, Edit, Transform};
 
 /// Static edits that turn one template's authored markers into runtime markers.
+/// `module` is the template's generated module, which owns its slot names.
 pub(super) fn template_transform(
     resources: &Resources,
+    module: &TemplateModule,
     fingerprint: u64,
     source: &str,
     surface: &SurfaceDocument,
@@ -31,7 +34,7 @@ pub(super) fn template_transform(
             .iter()
             .filter(|attr| attr.origin == AttributeOrigin::Static)
         {
-            if let Some(text) = lowered_attribute(resources, fingerprint, source, attr) {
+            if let Some(text) = lowered_attribute(resources, module, fingerprint, source, attr) {
                 edits.push(Edit {
                     range: attr.span.clone(),
                     text,
@@ -53,6 +56,7 @@ pub(super) fn template_transform(
 
 fn lowered_attribute(
     resources: &Resources,
+    module: &TemplateModule,
     fingerprint: u64,
     source: &str,
     attr: &SurfaceAttribute,
@@ -70,22 +74,28 @@ fn lowered_attribute(
         '"'
     };
     let marker = |name: &str, value: &str| format!("{name}={quote}{value}{quote}");
-    let ident = attr.value.as_deref().and_then(rust_ident);
-    let id = |map: &BTreeMap<String, crate::artifact::Resource>, collection: bool| {
-        ident
-            .as_ref()
-            .and_then(|ident| map.get(ident))
-            .filter(|resource| (resource.role == SlotRole::Collection) == collection)
-            .map(|resource| resource.id.to_string())
+    let ident = attr.value.as_deref().and_then(RustIdent::parse);
+    let slot = |collection: bool| {
+        resources
+            .slots
+            .get(&SlotPath {
+                module: module.clone(),
+                name: ident.clone()?,
+            })
+            .filter(|slot| (slot.role == SlotRole::Collection) == collection)
+            .map(|slot| slot.id.to_string())
     };
     match attr.name.as_str() {
-        "data-hemx-slot" => Some(marker("data-hemx-resource", &id(&resources.slots, false)?)),
+        "data-hemx-slot" => Some(marker("data-hemx-resource", &slot(false)?)),
         "data-hemx-collection" => Some(format!(
             "{} {}",
-            marker("data-hemx-resource", &id(&resources.slots, true)?),
+            marker("data-hemx-resource", &slot(true)?),
             marker("data-hemx-collection", "")
         )),
-        "data-hemx-handle" => Some(marker("data-hemx-action", &id(&resources.handles, false)?)),
+        "data-hemx-handle" => {
+            let handle = resources.handles.get(ident.as_ref()?)?;
+            Some(marker("data-hemx-action", &handle.id.to_string()))
+        }
         "data-hemx-form" => {
             let form = resources.forms.get(ident.as_ref()?)?;
             Some(marker("data-hemx-resource", &form.resource.id.to_string()))
@@ -98,7 +108,7 @@ fn lowered_attribute(
 /// submissions are both dispatched and checked by the server.
 fn action_fields(resources: &Resources, fingerprint: u64, node: &SurfaceNode) -> Option<Edit> {
     let handle = static_attr(&node.attrs, "data-hemx-handle")?;
-    let handle = resources.handles.get(&rust_ident(&handle)?)?;
+    let handle = resources.handles.get(&RustIdent::parse(&handle)?)?;
     let offset = node.content_start?;
     Some(Edit {
         range: offset..offset,
@@ -108,5 +118,3 @@ fn action_fields(resources: &Resources, fingerprint: u64, node: &SurfaceNode) ->
         ),
     })
 }
-
-use crate::artifact::{rust_ident, static_attr};

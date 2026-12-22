@@ -49,12 +49,19 @@ export type HemxErrorCode =
   | "HEMX_ROWS_DRIFT"
   | "HEMX_UNSUPPORTED_ABI"
   | "HEMX_RUNTIME_FAILED"
+  /** The page has no place for an effect of the answer; see `target`. */
+  | "HEMX_MISSING_TARGET"
+  /** The application refused the action; `message` is its text for the person. */
+  | "HEMX_REFUSED"
   /** A resent submission whose first request the server still runs (HTTP 425). */
   | "HEMX_SUBMISSION_PENDING";
 
 export interface HemxErrorDetail {
   code: HemxErrorCode;
-  /** Diagnostic text, not a translation key or a write-outcome guarantee. */
+  /**
+   * English diagnostic text, not a translation key or a write-outcome guarantee;
+   * for `HEMX_REFUSED` the application's own words for the person.
+   */
   message: string;
   /** HTTP status when available; null for failures without one. */
   status: number | null;
@@ -62,6 +69,13 @@ export interface HemxErrorDetail {
    * The form, standalone trigger or link whose request, or whose answer,
    * failed; null when no element asked (a stream, `applyBatch`, a Visit).
    */
+  source: Element | null;
+  /** The resource a `HEMX_MISSING_TARGET` effect named; null for every other code. */
+  target: ResourceRef | null;
+}
+
+/** Detail of `hemx:applied`: who asked for what is now in place, null for nobody. */
+export interface HemxAppliedDetail {
   source: Element | null;
 }
 
@@ -85,14 +99,17 @@ declare global {
   interface ElementEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
     "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
+    "hemx:applied": CustomEvent<HemxAppliedDetail>;
   }
   interface DocumentEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
     "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
+    "hemx:applied": CustomEvent<HemxAppliedDetail>;
   }
   interface WindowEventMap {
     "hemx:error": CustomEvent<HemxErrorDetail>;
     "hemx:navigated": CustomEvent<HemxNavigatedDetail>;
+    "hemx:applied": CustomEvent<HemxAppliedDetail>;
   }
   interface Window {
     hemx: HemxRuntime;

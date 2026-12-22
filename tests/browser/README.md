@@ -70,7 +70,8 @@ in a comment and tests the runtime's handling, not the browser's gesture.
 Observations live in `probe.js` and the topic modules it loads
 (`runtime-probe.js`, `forms-probe.js`, `wire-probe.js`, `native-forms.js`,
 `lifecycle-probe.js`, `streams-probe.js`, `errors-probe.js`, `timeouts-probe.js`,
-`pages-probe.js`, `arrival-probe.js`). Rust assertions live in
+`pages-probe.js`, `arrival-probe.js`,
+`answers-probe.js`). Rust assertions live in
 `src/checks.rs` and its `*_checks.rs` modules; wire producers live in
 `src/lib.rs` and its `*_cases.rs` modules. Wait for observable asynchronous
 completion; a single zero-delay timer does not establish that a streamed

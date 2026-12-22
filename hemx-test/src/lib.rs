@@ -8,6 +8,7 @@ mod process;
 pub use html::{HtmlElement, HtmlInspectionError, HtmlInspector, HtmlSelection};
 pub use process::{ProcessError, ProcessFailure, TestProcess, TestProcessBuilder};
 
+use hemx_core::interaction::{BUILD_FIELD, HANDLE_FIELD};
 use hemx_core::{
     BuildFingerprint, Effect, EffectBatch, Form, GeneratedTarget, IntoEffect, KeyedSlot,
     ResourceId, ResourceRef, ScopeKey, Slot,
@@ -107,9 +108,14 @@ pub fn target_ref(target: impl GeneratedTarget) -> ResourceRef {
     ResourceRef::unscoped(target_resource(target))
 }
 
-/// Build an interaction request body from a generated handle and form fields.
-pub fn handle_form_body<I>(handle: hemx_core::Handle<I>, fields: &[(&str, &str)]) -> String {
-    let mut body = form_pair("__h", &handle.to_string());
+/// Build the body of a generated form: its handle, the build that rendered it
+/// (`heml::BUILD_FINGERPRINT`) and its fields.
+pub fn handle_form_body<I>(
+    handle: hemx_core::Handle<I>,
+    build: BuildFingerprint,
+    fields: &[(&str, &str)],
+) -> String {
+    let mut body = form_head(&handle.to_string(), build);
     for (name, value) in fields {
         body.push('&');
         body.push_str(&form_pair(name, value));
@@ -118,8 +124,14 @@ pub fn handle_form_body<I>(handle: hemx_core::Handle<I>, fields: &[(&str, &str)]
 }
 
 /// Build a request body for invalid-handle tests without exposing the wire field name.
-pub fn unknown_handle_form_body(id: u32) -> String {
-    form_pair("__h", &id.to_string())
+pub fn unknown_handle_form_body(id: u32, build: BuildFingerprint) -> String {
+    form_head(&id.to_string(), build)
+}
+
+fn form_head(handle: &str, build: BuildFingerprint) -> String {
+    let handle = form_pair(HANDLE_FIELD, handle);
+    let build = form_pair(BUILD_FIELD, &build.0.to_string());
+    format!("{handle}&{build}")
 }
 
 fn form_pair(name: &str, value: &str) -> String {

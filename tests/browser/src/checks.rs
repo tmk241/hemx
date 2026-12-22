@@ -168,7 +168,8 @@ pub fn assert_report(report: &Value, origin: &str) {
         // failed target stops the batch, and the later patch never runs.
         assert_eq!(
             observed,
-            &json!({"accepted": false, "text": "prefix", "diagnostics": ["missing target"]})
+            &json!({"accepted": false, "text": "prefix",
+                "diagnostics": ["Error: hemx effect target slot 99 is not on this page"]})
         );
     });
     check_group("DOM effects", &mut failures, || {
@@ -795,6 +796,9 @@ pub fn assert_report(report: &Value, origin: &str) {
     });
     check_group("how a page arrives", &mut failures, || {
         crate::arrival_checks::assert_arrival(report, &mut checked);
+    });
+    check_group("what an answer shows", &mut failures, || {
+        crate::answer_checks::assert_answers(report, &mut checked);
     });
     check_group("report coverage", &mut failures, || {
         let actual: BTreeSet<_> = report.as_object().unwrap().keys().cloned().collect();

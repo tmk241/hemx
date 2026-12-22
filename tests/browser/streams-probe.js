@@ -163,8 +163,7 @@ async function observeStreamCases({ observe, root, waitFor, pause }) {
     for (const invalid of ["missing-api", "origin", "protocol", "credentials"]) {
       const id = `${transport}-${invalid}`;
       await observe(`streams-${id}`, markup(transport, id), async (w, d) => {
-        const type = transport === "sse" ? "hemx:sse-error" : "hemx:websocket-error";
-        await waitFor(() => w.streamProbe.diagnostics.some(e => e.type === type), "explicit stream admission failure");
+        await waitFor(() => w.streamProbe.diagnostics.some(e => e.type === "hemx:error"), "explicit stream admission failure");
         const state = await control(id, "state");
         const text = d.querySelector("#status").textContent;
         await closeRoot(d, id);

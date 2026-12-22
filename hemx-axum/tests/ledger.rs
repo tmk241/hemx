@@ -19,7 +19,7 @@ const SAVE: Handle<()> = Handle::new(7);
 const OTHER: Handle<()> = Handle::new(8);
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
-fn feedback(_: &hemx_axum::InteractionForm, problem: &str) -> Html {
+fn feedback(_: &hemx_axum::InteractionForm, problem: hemx_axum::Problem<'_>) -> Html {
     Html::__rendered(format!("<p>{problem}</p>"), BUILD)
 }
 

@@ -42,7 +42,6 @@
         window.addEventListener("error", e => observed.errors.push(e.message));
         window.addEventListener("unhandledrejection", e => observed.errors.push(String(e.reason)));
         document.addEventListener("hemx:error", e => observed.diagnostics.push(e.detail?.message || String(e.detail)));
-        document.addEventListener("hemx:missing-target", e => observed.diagnostics.push("missing target"));
         const addListener = EventTarget.prototype.addEventListener;
         EventTarget.prototype.addEventListener = function(type, listener, options) {
           let key;
@@ -820,6 +819,7 @@
     await observeReviewCases(helpers);
     await observePageCases(helpers);
     await observeArrivalCases(helpers);
+    await observeAnswerCases(helpers);
   } catch (error) {
     results.fatal = String(error);
   } finally {

@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-hemplate = { version = "0.6.0", default-features = false, features = ["derive"] }
+hemplate = { version = "0.7.0" }
 hemx = { path = "../../hemx" }
 
 [build-dependencies]

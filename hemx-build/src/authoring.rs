@@ -428,7 +428,7 @@ pub(super) fn reject_invalid_resource_names(
             continue;
         }
         let name = attr.value.as_deref().unwrap_or("");
-        if crate::artifact::rust_ident(name).is_none() {
+        if crate::names::RustIdent::parse(name).is_none() {
             return Err(attribute_error(path, attr, format!("invalid hemx {kind} name `{name}`; expected a Rust identifier (not a keyword or `_`)")));
         }
         // Constants and functions share the value namespace. Generated modules

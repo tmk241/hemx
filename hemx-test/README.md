@@ -149,8 +149,25 @@ response.html_fragment()?.assert_text("main#app", "Ready");
 # }
 ```
 
-`post(...).form(handle, fields)` builds the URL-encoded interaction body from a
-typed Hemx handle. Authentication, CSRF, sessions, persistence, middleware, and
+`post(...).form(handle, heml::BUILD_FINGERPRINT, fields)` submits a generated form
+the way a document does: an action answers it with a redirect or its feedback
+page. Add `.enhanced()` to ask as the browser runtime does, for effects:
+
+```rust,ignore
+let submit = || hemx_test::axum::post("/sources")
+    .form(heml::sources_page::add, heml::BUILD_FINGERPRINT, &[("url", "known")]);
+
+let document = submit().send(app()).await?;
+document.html_document()?.assert_text("[role=alert]", "You already have this source.");
+
+let enhanced = submit().enhanced().send(app()).await?;
+assert_eq!(enhanced.refusal(), Some("You already have this source."));
+```
+
+`refusal()` is what the runtime puts into the error outlet. It is `None` for every
+other answer, also for a failure whose body nobody gets to read.
+
+Authentication, CSRF, sessions, persistence, middleware, and
 test providers remain application-owned. This in-process harness does not prove
 real sockets, process startup, or browser behavior.
 

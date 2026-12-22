@@ -317,33 +317,55 @@
     response.body?.cancel().catch(() => {});
   }
 
+  // A failure the page is told about under one of the public codes. `target`
+  // is the resource a missing effect target named.
+  class HemxError extends Error {
+    constructor(code, message, { status = null, target = null } = {}) {
+      super(message);
+      this.code = code;
+      this.status = status;
+      this.target = target;
+    }
+  }
+  // Ends a request whose failure `hemx:error` has already told.
+  class ReportedError extends Error {}
+  // HTML whose elements the morph cannot bring into the live ones.
+  class UnmatchedPage extends Error {}
+  function matching(morph) {
+    try { return morph(); } catch (error) { throw new UnmatchedPage(error.message); }
+  }
+
   // A response from another build means this page is stale, whatever its status
   // (a stale form submission is answered 409). Report once; never replay.
-  function staleError(status) {
-    const error = new Error("hemx surface fingerprint mismatch; reload this page");
-    error.stale = true;
-    error.code = "HEMX_STALE_BUILD";
-    error.status = status;
-    return error;
+  function staleError(status = null) {
+    return new HemxError("HEMX_STALE_BUILD", "hemx surface fingerprint mismatch; reload this page", { status });
   }
 
-  function requireUsable(response, root) {
-    if (!compatibleFingerprint(response, root)) {
-      discard(response);
-      throw staleError(response.status);
-    }
-    if (!response.ok) {
-      discard(response);
-      throw httpError(response);
-    }
+  function requireCurrentBuild(response, root) {
+    if (compatibleFingerprint(response, root)) return;
+    discard(response);
+    throw staleError(response.status);
   }
 
-  function httpError(response) {
-    const error = new Error(`HTTP ${response.status}`);
+  // An action's answer that is no success. Text that names this root's build is
+  // the application's refusal in words for the person; any other body (a proxy's
+  // page, a diagnostic) is nobody's words and stays unread.
+  async function requireSuccess(response) {
+    if (response.ok) return;
+    const { status } = response;
+    const inWords = response.headers.has("x-hemx-fingerprint") &&
+      (response.headers.get("content-type") || "").startsWith("text/plain");
+    let text = "";
+    // The status is the answer; words that get lost on the way do not undo it.
+    if (inWords) try { text = new TextDecoder().decode(await readWireBody(response)).trim(); } catch (_) { /* told by its status */ }
+    if (text) throw new HemxError("HEMX_REFUSED", text, { status });
+    discard(response);
+    throw httpError(status);
+  }
+
+  function httpError(status) {
     // 425: the ledger still runs this submission's first request.
-    error.code = response.status === 425 ? "HEMX_SUBMISSION_PENDING" : "HEMX_REQUEST_FAILED";
-    error.status = response.status;
-    return error;
+    return new HemxError(status === 425 ? "HEMX_SUBMISSION_PENDING" : "HEMX_REQUEST_FAILED", `HTTP ${status}`, { status });
   }
 
   // An unguessable name: one per enhanced POST attempt, which its resend
@@ -362,12 +384,13 @@
   // Only a lost or late response is worth one resend; HTTP answers, effect
   // failures and deliberate aborts are final outcomes.
   function transientFailure(error) {
-    return !error.status && !error.hemxReported &&
+    return !(error instanceof HemxError) && !(error instanceof ReportedError) &&
       (error.name === "TimeoutError" || error.name === "TypeError");
   }
 
   function showError(el, error, root = rootOf(el)) {
-    const message = !error ? "" : error.stale ? "This page is out of date. Reload to continue."
+    const message = !error ? "" : error.code === "HEMX_REFUSED" ? error.message
+      : error.code === "HEMX_STALE_BUILD" ? "This page is out of date. Reload to continue."
       : error.status ? `Request failed (${error.status})` : "Request failed";
     select(root, "[data-hemx-error]").forEach((outlet) => {
       dom.setText(outlet, message);
@@ -382,14 +405,16 @@
   // null for anything no element asked for (a stream, an application's batch).
   function reportError(root, error, code = "HEMX_RUNTIME_FAILED", message = String(error), source = answering?.source ?? null) {
     showError(root, error, root);
-    // DOMException.code is a legacy number (TimeoutError is 23), not one of
-    // our public diagnostic codes. Preserve only recognized Hemx codes.
-    const reportedCode = [
-      "HEMX_REQUEST_FAILED", "HEMX_STALE_BUILD", "HEMX_BATCH_FAILED",
-      "HEMX_ROWS_DRIFT", "HEMX_UNSUPPORTED_ABI", "HEMX_RUNTIME_FAILED",
-      "HEMX_SUBMISSION_PENDING",
-    ].includes(error.code) ? error.code : code;
-    emit(root, "hemx:error", { message, code: reportedCode, status: error.status || null, source });
+    // Only our own errors carry a public code: DOMException.code is a legacy
+    // number (TimeoutError is 23).
+    const own = error instanceof HemxError;
+    emit(root, "hemx:error", {
+      code: own ? error.code : code,
+      message: own && error.code === "HEMX_REFUSED" ? error.message : message,
+      status: own ? error.status : null,
+      target: own ? error.target : null,
+      source,
+    });
   }
 
   async function send(el, eventName, source = el, capture) {
@@ -429,9 +454,15 @@
       const execute = async () => {
         let finish;
         const done = new Promise((resolve) => { finish = resolve; });
+        let lost = null;
         try {
           for (let resend = false; ; resend = true) {
-            if (request.superseded || lifetime !== pageLifetime || !dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner || !isBuilt(owner)) return;
+            if (request.superseded || lifetime !== pageLifetime) return;
+            if (!dom.isConnected(el) || dom.ownerDocument(el) !== document || rootOf(el) !== owner || !isBuilt(owner)) {
+              // Without its element nothing is sent again, so the loss is the outcome.
+              if (lost) throw lost;
+              return;
+            }
             const abort = new AbortController();
             request.abort = abort;
             const timeout = setTimeout(
@@ -441,10 +472,17 @@
             activeRequests.add(abort);
             const release = beginPending(target, owner);
             pending.set(target, { abort, done, release });
+            // Once the answer is here no deadline can end it any more, and a
+            // listener told that it is in place may submit again.
+            const settle = () => {
+              clearTimeout(timeout);
+              if (pending.get(target)?.abort === abort) pending.delete(target);
+              release();
+            };
             if (!resend) showError(target, null, owner);
             try {
               if (mode) {
-                await navigateUrl(url, owner, mode, release, abort.signal, answer);
+                await navigateUrl(url, owner, mode, settle, abort.signal, answer);
                 return;
               }
               const response = await fetch(url, {
@@ -456,24 +494,26 @@
                 discard(response);
                 return;
               }
-              requireUsable(response, owner);
-              if (!await applyResponse(response, owner, release, abort.signal, answer)) throw new Error("hemx response has no applicable content");
-              if (resend) showError(target, null, owner);
+              requireCurrentBuild(response, owner);
+              await requireSuccess(response);
+              const result = await applyResponse(response, owner, settle, abort.signal, answer);
+              if (!result) throw new Error("hemx response has no applicable content");
+              if (result !== "navigating") tellApplied(owner, target);
               return;
             } catch (rejection) {
               // Why the request stopped is the reason Hemx gave its own signal
               // (deadline, replacement, hidden page). WebKit rejects every
               // aborted fetch with a generic AbortError instead of that reason.
-              const error = abort.signal.aborted ? abort.signal.reason : rejection;
+              // A deadline that passes after the status was known changes nothing.
+              const stopped = abort.signal.aborted ? abort.signal.reason : null;
+              const error = stopped && !(stopped.name === "TimeoutError" && rejection instanceof HemxError) ? stopped : rejection;
               if (resend || !token || !ledgerActions.has(ledgerKey(url)) || !transientFailure(error)) throw error;
-              // The failed attempt is reported and released like any other;
-              // only its token may be sent once more.
-              reportError(owner, error, "HEMX_REQUEST_FAILED", undefined, target);
+              // The token is sent once more, and what comes of that is what
+              // the action came to: a lost attempt alone is not its outcome.
+              lost = error;
             } finally {
-              clearTimeout(timeout);
+              settle();
               activeRequests.delete(abort);
-              if (pending.get(target)?.abort === abort) pending.delete(target);
-              release();
             }
           }
         } finally {
@@ -490,7 +530,7 @@
         await queued;
       } else await execute();
     } catch (error) {
-      if (error.name !== "AbortError" && !error.hemxReported) {
+      if (error.name !== "AbortError" && !(error instanceof ReportedError)) {
         reportError(owner, error, "HEMX_REQUEST_FAILED", undefined, target);
       }
     } finally {
@@ -509,16 +549,19 @@
     }
   }
 
-  // Requests belong to the page that started them. Before a navigation to
-  // another page replaces `targets`, every request and scheduled send started
-  // inside them ends: its answer was made for content that is going away, and
-  // a morph may keep the asking element for the next page's content. The form
-  // that navigates is the exception: what it sends next (a search following
-  // what is typed) continues the navigation instead of belonging to the old page.
-  function leavePage(targets) {
+  // Requests belong to the page that started them. When a navigation to another
+  // page replaces content, every request and scheduled send started inside it
+  // ends: its answer was made for content that is going away, and a morph may
+  // keep the asking element for the next page's content. What a page replaces is
+  // what its templates name: its slots, rows and forms. The rest of the root is
+  // the shell around them, whose requests go on as long as their element stays.
+  // The form that navigates is the exception: what it sends next (a search
+  // following what is typed) continues the navigation instead of belonging to
+  // the old page.
+  function endRequests(ends) {
     if (!answering?.navigation) return;
     const navigating = answering.request?.el;
-    const leaving = (el) => el !== navigating && targets.some((target) => dom.contains(target, el));
+    const leaving = (el) => el !== navigating && ends(el);
     for (const request of actions) {
       if (!leaving(request.el)) continue;
       request.superseded = true;
@@ -541,19 +584,27 @@
   // One navigation per root: a later one (or a history refetch) supersedes an
   // earlier one, whose response must never land after it.
   const navigations = new WeakMap();
-  function beginNavigation(root, signal) {
-    navigations.get(root)?.abort(new DOMException("hemx navigation superseded", "AbortError"));
+  function beginNavigation(root, mode, signal) {
+    supersedeNavigation(root);
     const controller = new AbortController();
-    navigations.set(root, controller);
+    const navigation = { controller, mode, done: null };
+    navigations.set(root, navigation);
     activeRequests.add(controller);
     if (signal?.aborted) controller.abort(signal.reason);
     else signal?.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
-    return controller;
+    return navigation;
   }
 
-  function endNavigation(root, controller) {
-    activeRequests.delete(controller);
-    if (navigations.get(root) === controller) navigations.delete(root);
+  function supersedeNavigation(root) {
+    navigations.get(root)?.controller.abort(new DOMException("hemx navigation superseded", "AbortError"));
+  }
+
+  // Whether the root is on its way to a page somebody asked for.
+  const isNavigating = (root) => navigations.has(root) && navigations.get(root).mode !== "refresh";
+
+  function endNavigation(root, navigation) {
+    activeRequests.delete(navigation.controller);
+    if (navigations.get(root) === navigation) navigations.delete(root);
   }
 
   // History entries name the root they belong to, never its HTML, so going
@@ -661,9 +712,25 @@
     }
   }
 
-  // `asked` names the link or form that started the navigation, if one did.
-  async function navigateUrl(href, root, mode = "replace", finishPending, signal, asked) {
-    const navigation = beginNavigation(root, signal);
+  // `mode` is what becomes of the history entry: `push` or `replace` for a
+  // navigation, `traverse` for one reached through history, `refresh` for the
+  // page already shown. `asked` names the link or form that started it, if one did.
+  //
+  // A navigation shows what the server answers, as loading the page would: also
+  // a page that says 404, and natively whatever this root cannot show. Only a
+  // refresh nobody asked for keeps the page and reports a failure instead.
+  //
+  // Resolves to true once the page is in place, false when it failed and that was
+  // told, and null when it ended without either: superseded, or the browser loads.
+  function navigateUrl(href, root, mode = "replace", finishPending, signal, asked) {
+    const navigation = beginNavigation(root, mode, signal);
+    navigation.done = showPage(href, root, mode, finishPending, navigation.controller.signal, asked)
+      .finally(() => endNavigation(root, navigation));
+    return navigation.done;
+  }
+
+  async function showPage(href, root, mode, finishPending, signal, asked) {
+    let another = false;
     followWindow();
     try {
       const url = navigationUrl(href);
@@ -673,25 +740,32 @@
           (mode === "push" && markedState(history.state, root) === null)) {
         finishPending?.();
         fallbackNavigation(url.href, mode);
-        return true;
+        return null;
       }
       const response = await fetch(url.href, {
         headers: { "X-HEMX-Partial": "1", "Accept": "text/html" },
-        credentials: "same-origin", signal: navigation.signal,
+        credentials: "same-origin", signal,
       });
       // A superseded navigation has no further effect of any kind: no
       // content, redirect, fallback or history entry.
-      navigation.signal.throwIfAborted();
-      requireUsable(response, root);
-      // applyResponse checks the signal again after reading the body.
-      const another = pageOf(url) !== shown.page;
-      const result = await applyResponse(response, root, finishPending, navigation.signal,
-        { ...asked, navigation: another });
-      if (result === "navigating") return true;
-      if (!result) {
-        fallbackNavigation(url.href, mode);
-        return true;
+      signal.throwIfAborted();
+      requireCurrentBuild(response, root);
+      if (mode === "refresh" && (!response.ok || response.redirected)) {
+        discard(response);
+        throw response.redirected ? new Error(UNSHOWABLE) : httpError(response.status);
       }
+      // applyResponse checks the signal again after reading the body.
+      another = mode !== "refresh" && pageOf(url) !== shown.page;
+      const result = await applyResponse(response, root, finishPending, signal,
+        { ...asked, navigation: another });
+      if (result === "navigating") return null;
+      if (!result) {
+        if (mode === "refresh") throw new Error(UNSHOWABLE);
+        fallbackNavigation(url.href, mode);
+        return null;
+      }
+      // Another fetched page is another chance for its rows to follow deltas.
+      if (mode !== "refresh") drifted.delete(root);
       // The entry is made for the page; its fragment follows natively below.
       const page = new URL(url.href);
       page.hash = "";
@@ -706,7 +780,7 @@
         history.replaceState(markedState(history.state, root) ?? markedState(null, root), "", page.href);
       }
       shown = { page: pageOf(url), root };
-      if (mode !== "none") {
+      if (mode === "push" || mode === "replace") {
         // Another page arrives as a loaded page does: from its top, then at
         // the place its URL names or with the focus where it asks for it. The
         // page already shown stays as it stands.
@@ -723,26 +797,35 @@
       }
       // Reached through history, the window returns to where this entry was left.
       const place = standOnEntry();
-      if (mode === "none" && place) scrollWindow(...place);
+      if (mode === "traverse" && place) scrollWindow(...place);
       // Islands hold state for the page they were shown with; tell them when
       // the root shows another, once its history entry is in place.
       emit(root, "hemx:navigated", { url: location.href });
+      tellApplied(root, asked?.source);
       return true;
     } catch (rejection) {
       // Prefer the caller's own abort reason; WebKit rejects with AbortError.
-      const error = navigation.signal.aborted ? navigation.signal.reason : rejection;
-      if (error.name !== "AbortError" && !error.hemxReported) {
-        reportError(root, error, "HEMX_REQUEST_FAILED", undefined, asked?.source ?? null);
+      const error = signal.aborted ? signal.reason : rejection;
+      if (error.name === "AbortError") return null;
+      if (!(error instanceof ReportedError)) reportError(root, error, "HEMX_REQUEST_FAILED", undefined, asked?.source ?? null);
+      // The mistake in a page is told, but it must not make the page unreachable.
+      // One already shown stays instead: loading it again would lose its state.
+      if (error instanceof UnmatchedPage && another) {
+        fallbackNavigation(href, mode);
+        return null;
       }
       return false;
-    } finally {
-      endNavigation(root, navigation);
     }
   }
 
+  const UNSHOWABLE = "hemx refetch brought no page this root can show";
+
   function fallbackNavigation(href, mode) {
-    if (mode === "none") location.reload();
-    else location.href = href;
+    const url = new URL(href, document.baseURI);
+    // The browser only scrolls to a place on the address it already shows.
+    const place = url.origin === location.origin && pageOf(url) === pageOf(location) && url.href.includes("#");
+    if (mode !== "traverse") location.href = url.href;
+    if (mode === "traverse" || place) location.reload();
   }
 
   async function readWireBody(response) {
@@ -781,10 +864,7 @@
       location.href = response.url;
       return "navigating";
     }
-    if (!compatibleFingerprint(response, root)) {
-      discard(response);
-      throw staleError(response.status);
-    }
+    requireCurrentBuild(response, root);
     // A root accepts content only from a response naming its build: any other
     // answer is not a Hemx page and is never applied to the root.
     if (!response.headers.has("x-hemx-fingerprint")) {
@@ -805,13 +885,16 @@
       const bytes = await readWireBody(response);
       signal?.throwIfAborted();
       finishPending?.();
-      // A batch that found its rows drifted is being healed by a refetch; the
-      // request itself succeeded.
-      if (!withAnswer(answer, () => applyBatch(bytes, root)) && drifted.get(root || document) !== "healing") {
-        const error = new Error("hemx effect application failed");
-        error.hemxReported = true;
-        throw error;
-      }
+      // Whoever asked may be gone by now, with the content the answer is for.
+      const gone = Boolean(answer?.source) && !dom.isConnected(answer.source);
+      const outcome = withAnswer({ ...answer, gone }, () => applyBatch(bytes, root));
+      if (outcome.applied) return true;
+      if (!outcome.healing) throw new ReportedError("hemx effect application failed");
+      // The next page that arrives is what brings the answer.
+      const landed = await outcome.healing;
+      signal?.throwIfAborted();
+      if (landed === null) throw new DOMException("hemx page left", "AbortError");
+      if (!landed) throw new Error("hemx could not refetch the page for its rows");
       return true;
     }
     discard(response);
@@ -845,25 +928,32 @@
       return applyDecoded(decodeBatch(buffer), root);
     } catch (error) {
       reportError(root, error, "HEMX_BATCH_FAILED");
-      return false;
+      return { applied: false, healing: null };
     }
   }
 
   // Decoding has already checked every declaration's structure;
-  // effects then apply in order and stop at the first failure.
+  // effects then apply in order and stop at the first failure. `healing` is the
+  // refetch that brings what a batch could not, because rows had drifted.
   function applyDecoded(batch, root) {
     const scope = root;
     try {
       if (String(batch.fingerprint) !== dom.attr(root, BUILD)) throw staleError();
       for (const op of batch.ops) {
-        if (!applyOp(scope, op)) return false;
+        try {
+          applyOp(scope, op);
+        } catch (error) {
+          // Nobody waits for an effect whose asking element has left the page
+          // and whose place has left with it. The others still have theirs.
+          if (error.code !== MISSING || !answering?.gone) throw error;
+        }
       }
       roots().forEach(bindEnhancedRoot);
-      return true;
+      return { applied: true, healing: null };
     } catch (error) {
-      if (error.code === DRIFT) recoverDrift(scope, root, error);
-      else reportError(scope, error, "HEMX_BATCH_FAILED");
-      return false;
+      if (error.code === DRIFT) return { applied: false, healing: recoverDrift(scope, root, error) };
+      reportError(scope, error, "HEMX_BATCH_FAILED");
+      return { applied: false, healing: null };
     }
   }
 
@@ -877,7 +967,7 @@
 
   function clearField(scope, ref) {
     const controls = fieldTargets(scope, ref);
-    if (!controls.length) return missing(scope, ref);
+    if (!controls.length) throw missing(ref);
     if (controls.some((control) => !isInputControl(control))) throw new Error("hemx clearing requires native form controls");
     if (controls.some((control) => control instanceof HTMLSelectElement &&
         Array.from(control.options).some((option) => rootOf(option) !== rootOf(control)))) {
@@ -891,7 +981,6 @@
         control.checked = false;
       } else control.value = "";
     }
-    return true;
   }
 
   function singleElement(nodes) {
@@ -1068,14 +1157,13 @@
   // and state, and only rows outside the stable order move natively.
   function applyRows(scope, op) {
     const container = collectionTarget(scope, op.target);
-    if (!container) return missing(scope, op.target);
+    if (!container) throw missing(op.target);
     const live = new Map();
     for (const child of dom.children(container)) live.set(liveRowKey(child, live), child);
     const supplied = new Map(op.rows.map(([key, html]) =>
       [key, rowElement(morphing.parse(container, html), op.target, key, ["row", "declared"])]));
     declareRows(container, live, supplied, op.order)();
     orderHashes.delete(container);
-    return true;
   }
 
   // The order hash names a collection's key order: FNV-1a 64 over
@@ -1131,14 +1219,12 @@
   // checked against the live rows and supplied HTML first.
   function applyRowsDelta(scope, op) {
     const container = collectionTarget(scope, op.target);
-    if (!container) return missing(scope, op.target);
+    if (!container) throw missing(op.target);
     const state = currentOrder(container);
     if (state !== op.from) {
       // Skipping a duplicate applies nothing, so it proves nothing about the page.
-      if (state === op.to) return true;
-      const error = new Error("hemx rows are not in the state this change starts from");
-      error.code = DRIFT;
-      throw error;
+      if (state === op.to) return;
+      throw new HemxError(DRIFT, "hemx rows are not in the state this change starts from");
     }
     // A few steps look rows up natively; a delta with many steps indexes
     // the rows once instead of searching them for every step.
@@ -1205,7 +1291,7 @@
       declareRows(container, live, new Map(Array.from(parsed).filter(([key]) => kept.has(key))), order)();
       orderHashes.set(container, op.to);
       drifted.delete(scope);
-      return true;
+      return;
     }
     // Every row a step inserts is checked, also one a later step removes again:
     // while it is in the document it belongs to its radio groups.
@@ -1243,7 +1329,6 @@
     }
     orderHashes.set(container, op.to);
     drifted.delete(scope);
-    return true;
   }
 
   // A client that missed an update heals by fetching its page again, once.
@@ -1251,31 +1336,62 @@
   // applied, refetching will not help: report it instead of looping. Missing
   // capabilities (moveBefore) are not drift and never refetch.
   const DRIFT = "HEMX_ROWS_DRIFT";
+  // The recovery of a scope since a delta last applied to it.
   const drifted = new WeakMap();
+  // Resolves like `navigateUrl` once a page brought the rows; null when that
+  // will not help and was reported.
   function recoverDrift(scope, root, error) {
-    const state = drifted.get(scope);
-    if (state === "healing") return;
-    if (state === "healed") {
+    const known = drifted.get(scope);
+    if (known?.last) {
       reportError(scope, error, DRIFT, `${error.message}; reload to continue`);
-      return;
+      return null;
     }
-    drifted.set(scope, "healing");
-    emit(scope, "hemx:resync", null);
-    // A delta that applied while the refetch ran has already cleared the guard;
-    // the refetch finishing must not put it back.
-    navigateUrl(location.href, root, "none").finally(() => {
-      if (drifted.get(scope) === "healing") drifted.set(scope, "healed");
+    // The page on its way may have been rendered before this delta's change.
+    if (known) {
+      known.missed = true;
+      return known.healing;
+    }
+    // A navigation answered by this very batch has no page on its way.
+    if (answering?.navigation !== undefined) {
+      supersedeNavigation(root);
+      navigations.delete(root);
+    }
+    const recovery = { healing: null, missed: false, last: false };
+    drifted.set(scope, recovery);
+    recovery.healing = nextPage(root).then((landed) => {
+      recovery.last = true;
+      return landed && recovery.missed ? nextPage(root) : landed;
     });
+    emit(scope, "hemx:resync", null);
+    return recovery.healing;
+  }
+
+  // The next page that arrives in the root: the one already on its way, which a
+  // refetch must not cancel, else a refetch. An attempt that was superseded, or
+  // a navigation that failed, brought nothing, so the next one decides. False when
+  // the refetch failed or all took too long, null when the page was left meanwhile.
+  async function nextPage(root) {
+    const lifetime = pageLifetime;
+    const late = AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS);
+    const tooLate = new Promise((resolve) => late.addEventListener("abort", () => resolve(false), { once: true }));
+    while (lifetime === pageLifetime && activeRoot(root)) {
+      const asked = isNavigating(root);
+      const arriving = navigations.get(root)?.done ?? navigateUrl(location.href, root, "refresh", undefined, late);
+      const landed = await Promise.race([arriving, tooLate]);
+      if (landed || late.aborted || (landed === false && !asked)) return landed || false;
+    }
+    return null;
   }
 
   function applyOp(scope, op) {
     if (op.kind === "patch") {
       if (op.mode === "morph" && op.target.scope?.kind === "field") {
         if (op.html !== "") throw new Error("hemx form-field HTML patches only support clearing");
-        return clearField(scope, op.target);
+        clearField(scope, op.target);
+        return;
       }
       const target = targetFor(scope, op.target);
-      if (!target) return missing(scope, op.target);
+      if (!target) throw missing(op.target);
       // A Patch may change rows of collections inside it; replacing a row may
       // change its collection's order. Reconciling a row keeps its key.
       forgetSubtreeOrders(target);
@@ -1303,18 +1419,18 @@
         } else morphing.morph(target, op.html);
       } else morphing.morph(target, op.html);
     } else if (op.kind === "rows") {
-      return applyRows(scope, op);
+      applyRows(scope, op);
     } else if (op.kind === "rowsDelta") {
-      return applyRowsDelta(scope, op);
+      applyRowsDelta(scope, op);
     } else if (op.kind === "focus") {
       const fields = op.target.scope?.kind === "field" ? fieldTargets(scope, op.target) : null;
       const target = fields ? fields.find((field) => field instanceof HTMLInputElement && field.type === "radio" && field.checked && !field.disabled) ||
         fields.find((field) => !field.disabled) || fields[0] : targetFor(scope, op.target);
-      if (!target) return missing(scope, op.target);
+      if (!target) throw missing(op.target);
       dom.focus(target, { preventScroll: op.preventScroll });
     } else if (op.kind === "scroll") {
       const target = targetFor(scope, op.target);
-      if (!target) return missing(scope, op.target);
+      if (!target) throw missing(op.target);
       dom.scrollIntoView(target, { block: op.block, behavior: op.behavior });
     } else if (op.kind === "visit") {
       // Navigation reports its own failures; the batch does not wait for it.
@@ -1322,40 +1438,39 @@
     } else if (op.kind === "dispatch") {
       emit(scope, op.event, op.payload);
     }
-    return true;
   }
 
-  function missing(root, target) {
-    showError(root, new Error("hemx effect target not found"), root);
-    emit(root, "hemx:missing-target", target);
-    return false;
+  const MISSING = "HEMX_MISSING_TARGET";
+  function missing(target) {
+    const scoped = target.scope ? `/${target.scope.value}` : "";
+    return new HemxError(MISSING, `hemx effect target ${target.resource.kind} ${target.resource.id}${scoped} is not on this page`, { target });
   }
 
   function applyHtml(html, root, title) {
     try {
-      const applied = updateHtml(html, root, title);
-      if (!applied) emit(root, "hemx:missing-content-slot", null);
-      return applied;
+      if (updateHtml(html, root, title)) return true;
+      throw new HemxError(MISSING, "hemx HTML has neither this root nor a resource of this page");
     } catch (error) {
       reportError(root, error);
       return false;
     }
   }
 
-  function sourceScope(doc, scope) {
-    // A fragment with an outer slot already identifies its update boundary.
-    if (elements(doc.body, (node) => dom.has(node, RESOURCE) || namedSlot(node, "content")).length) return doc.body;
+  // The element of an HTML answer that is this root, rendered by its build: the
+  // same element, name, `id` and place among other roots. `undefined` when the
+  // answer is a part, `null` when it has other roots or more than one like it.
+  // Roots inside a slot that no root surrounds are content of that part.
+  function incomingRoot(doc, root) {
     const incoming = [];
-    forEachElement(doc, (node) => { if (dom.has(node, ROOT)) incoming.push(node); });
-    if (!incoming.length) return doc.body;
-    const id = dom.attr(scope, "id");
-    if (id) return unique(incoming.filter((node) => attrEquals(node, "id", id)), `HTML root ${id}`);
-    const name = dom.attr(scope, ROOT);
-    if (name === null) return null;
-    const parentRoot = closestRootAncestor(scope);
-    if (parentRoot && incoming.length > 1) throw new Error("hemx nested HTML root requires an unambiguous identity");
-    const top = incoming.filter((node) => !closestRootAncestor(node));
-    return unique(top.filter((node) => dom.attr(node, ROOT) === name), "HTML root");
+    const loose = inLooseResource(root);
+    forEachElement(doc, (node) => {
+      if (dom.has(node, ROOT) && (loose || !inLooseResource(node))) incoming.push(node);
+    });
+    if (!incoming.length) return undefined;
+    const same = incoming.filter((node) => dom.localName(node) === dom.localName(root) &&
+      [ROOT, "id", BUILD].every((name) => dom.attr(node, name) === dom.attr(root, name)) &&
+      Boolean(closestRootAncestor(node)) === Boolean(closestRootAncestor(root)));
+    return same.length === 1 ? same[0] : null;
   }
 
   function closestRootAncestor(node) {
@@ -1365,24 +1480,41 @@
     return null;
   }
 
+  // A page answer is the whole root, its attributes included, so no part of it
+  // keeps saying what the page before said. Only HTML without any root is a
+  // fragment, which updates just the resources it holds.
   function updateHtml(html, root, title) {
-    const scope = root || document;
     const doc = new DOMParser().parseFromString(html, "text/html");
-    const source = sourceScope(doc, scope);
-    if (!source) return false;
-    const template = firstElement(source, (node) => node instanceof HTMLTemplateElement && dom.has(node, "data-hemx"));
-    orderHashes = new WeakMap();
-    const lowered = replaceLoweredSlots(scope, source);
-    const named = !lowered && replaceSlot(scope, source, "content", template ? dom.innerHTML(template) : html);
-    if (!lowered && !named) return false;
-    if (!lowered) replaceSlot(scope, source, "nav");
+    const page = incomingRoot(doc, root);
+    if (page === null) return false;
+    if (page) {
+      matching(() => morphing.checkElement(root, page));
+      orderHashes = new WeakMap();
+      endRequests((el) => rootOf(el) === root && (insideResource(el, root) || dom.has(root, RESOURCE)));
+      matching(() => morphing.morphElement(root, page));
+      endRequests((el) => !dom.isConnected(el));
+      // The page says anew which stream it follows, also one that had ended.
+      endedStreams.delete(root);
+    } else if (!updateResources(root, doc.body)) return false;
     const nextTitle = title || doc.title;
     if (nextTitle) document.title = nextTitle;
     roots().forEach(bindEnhancedRoot);
     return true;
   }
 
-  function replaceLoweredSlots(scope, sourceScope) {
+  function inLooseResource(root) {
+    let outermost = root;
+    for (let outer = root; outer; outer = closestRootAncestor(outer)) outermost = outer;
+    return insideResource(dom.parentElement(outermost), null);
+  }
+
+  // Whether `el` is or lies in a slot, row or form below `root`.
+  function insideResource(el, root) {
+    for (let node = el; node && node !== root; node = dom.parentElement(node)) if (dom.has(node, RESOURCE)) return true;
+    return false;
+  }
+
+  function updateResources(scope, sourceScope) {
     const plans = [];
     let missingTarget = false;
     forEachOwned(sourceScope, (source) => {
@@ -1405,24 +1537,20 @@
       plans.push({ target, source });
     });
     if (missingTarget) return false;
-    leavePage(plans.map((plan) => plan.target));
-    for (const plan of plans) morphing.morphElement(plan.target, plan.source);
+    matching(() => plans.forEach((plan) => morphing.checkElement(plan.target, plan.source)));
+    orderHashes = new WeakMap();
+    // A nested root keeps its content, and its requests, unless it goes itself.
+    endRequests((el) => rootOf(el) === scope && plans.some((plan) => dom.contains(plan.target, el)));
+    matching(() => plans.forEach((plan) => morphing.morphElement(plan.target, plan.source)));
+    endRequests((el) => !dom.isConnected(el));
     return plans.length > 0;
   }
 
-  function namedSlot(el, name) {
-    return attrEquals(el, "data-hemx-slot", name);
-  }
-
-  function replaceSlot(scope, sourceScope, name, fallback) {
-    const target = unique(elements(scope, (node) => namedSlot(node, name)), `named slot ${name}`);
-    if (!target) return false;
-    const source = unique(elements(sourceScope, (node) => namedSlot(node, name)), `source named slot ${name}`);
-    if (!source && fallback === undefined) return false;
-    leavePage([target]);
-    if (source) morphing.morphElement(target, source);
-    else morphing.morph(target, fallback);
-    return true;
+  // The counterpart of `hemx:error`: an answer, a stream's batch or the
+  // application's own content is in place in this root. `source` is the form,
+  // trigger or link that asked, null for what nobody asked for.
+  function tellApplied(root, source = null) {
+    emit(root, "hemx:applied", { source });
   }
 
   function emit(root, name, detail) {
@@ -1473,7 +1601,7 @@
           if (pageOf(to) === pageOf(location) && nav.href.includes("#")) {
             // The latest navigation wins here too: one still on its way to
             // another page must not arrive after this choice.
-            navigations.get(root)?.abort(new DOMException("hemx navigation superseded", "AbortError"));
+            if (isNavigating(root)) supersedeNavigation(root);
             return;
           }
           event.preventDefault();
@@ -1654,8 +1782,10 @@
   // Drain once per frame, but preserve every operation and message boundary.
   // Even Morph A -> B -> A differs from just A for a dirty input. A failed
   // message stops its own effects, not the next independently received batch.
+  // A batch whose stream the root no longer names is of another page by now.
   const sseInbox = new WeakMap();
   function applySseMessage(root, event) {
+    const stream = dom.attr(root, "data-hemx-sse");
     let inbox = sseInbox.get(root);
     if (!inbox) {
       inbox = [];
@@ -1666,8 +1796,9 @@
         sseInbox.delete(root);
         if (frame !== null) cancelAnimationFrame(frame);
         clearTimeout(timer);
-        if (!activeRoot(root)) return;
-        for (const batch of inbox) applyDecoded(batch, root);
+        for (const { batch, stream } of inbox) {
+          if (activeRoot(root) && dom.attr(root, "data-hemx-sse") === stream && applyDecoded(batch, root).applied) tellApplied(root);
+        }
       };
       // Hidden documents get no animation frames, and a page may become hidden
       // after the frame was requested: the timer drains whichever comes first.
@@ -1675,7 +1806,7 @@
       timer = setTimeout(flush, 100);
     }
     try {
-      inbox.push(decodeBatch(base64UrlBytes(event.data).buffer));
+      inbox.push({ stream, batch: decodeBatch(base64UrlBytes(event.data).buffer) });
     } catch (error) {
       reportError(root, error, "HEMX_BATCH_FAILED");
     }
@@ -1848,9 +1979,8 @@
     if (String.fromCharCode(d.u8(), d.u8(), d.u8(), d.u8()) !== "HEMX") throw new Error("bad hemx batch magic");
     const abiVersion = d.u32();
     if (abiVersion !== EFFECT_BATCH_ABI_VERSION) {
-      const error = new Error(`unsupported hemx batch ABI version ${abiVersion}; expected ${EFFECT_BATCH_ABI_VERSION}`);
-      error.code = "HEMX_UNSUPPORTED_ABI";
-      throw error;
+      throw new HemxError("HEMX_UNSUPPORTED_ABI",
+        `unsupported hemx batch ABI version ${abiVersion}; expected ${EFFECT_BATCH_ABI_VERSION}`);
     }
     const batch = { abiVersion, fingerprint: d.u64(), ops: d.vec(d.effect) };
     if (!d.done()) throw new Error("trailing hemx batch bytes");
@@ -1908,7 +2038,7 @@
         stopRevealed(el);
         if (resetDispatched) revealed.delete(el);
       });
-      bindAdapter(root, "revealed", () => bindRevealed(root));
+      bindAdapter(root, () => bindRevealed(root));
     });
   }
 
@@ -1918,18 +2048,17 @@
 
   function bindEnhancedRoot(root) {
     if (!activeRoot(root) || !built(root)) return;
-    bindAdapter(root, "events", () => bindRoot(root));
-    bindAdapter(root, "sse", () => bindSse(root));
-    bindAdapter(root, "polling", () => bindPolling(root));
-    bindAdapter(root, "revealed", () => bindRevealed(root));
+    bindAdapter(root, () => bindRoot(root));
+    bindAdapter(root, () => bindSse(root));
+    bindAdapter(root, () => bindPolling(root));
+    bindAdapter(root, () => bindRevealed(root));
   }
 
-  function bindAdapter(root, name, bind) {
+  function bindAdapter(root, bind) {
     try {
       bind();
     } catch (error) {
-      showError(root, error);
-      emit(root, `hemx:${name}-error`, String(error));
+      reportError(root, error);
     }
   }
 
@@ -1984,7 +2113,7 @@
     const mark = markOf(event.state);
     if (!mark && (shown.root === null || pageOf(location) === shown.page)) return;
     const root = mark ? rootFromLocator(mark.root) : shown.root;
-    if (root && activeRoot(root) && isBuilt(root)) navigateUrl(location.href, root, "none");
+    if (root && activeRoot(root) && isBuilt(root)) navigateUrl(location.href, root, "traverse");
     else location.reload();
   });
 
@@ -1997,14 +2126,21 @@
     return root;
   }
 
+  // An application's own content answers no request, also when it is applied
+  // from a listener that runs while an answer is.
+  function applyOwn(root, apply) {
+    ownedRoot(root);
+    const applied = withAnswer(null, apply);
+    if (applied) tellApplied(root);
+    return applied;
+  }
+
   window.hemx = Object.freeze({
     runtimeAbiVersion,
     roots,
     rootOf,
-    // An application's own content answers no request, also when it is applied
-    // from a listener that runs while an answer is.
-    applyHtml: (html, root, title) => withAnswer(null, () => applyHtml(html, ownedRoot(root), title)),
-    applyBatch: (buffer, root) => withAnswer(null, () => applyBatch(buffer, ownedRoot(root))),
+    applyHtml: (html, root, title) => applyOwn(root, () => applyHtml(html, root, title)),
+    applyBatch: (buffer, root) => applyOwn(root, () => applyBatch(buffer, root).applied),
     decodeBatch,
   });
 

@@ -42,8 +42,8 @@ pub fn assert_pages(report: &Value, checked: &mut BTreeSet<String>) {
     );
     assert_eq!(
         observed["aborted"],
-        json!({"poll": true, "shell": false}),
-        "only requests from inside the replaced content end"
+        json!({"poll": true, "shell": false, "removed": true}),
+        "only requests from inside the replaced content, or of elements that went, end"
     );
     assert_eq!(
         observed["text"], "two",
@@ -51,7 +51,7 @@ pub fn assert_pages(report: &Value, checked: &mut BTreeSet<String>) {
     );
     assert_eq!(
         observed["posts"],
-        json!(["/poll", "/shell"]),
+        json!(["/poll", "/shell", "/frame"]),
         "the scheduled send of the page that was left never starts"
     );
     assert_eq!(observed["busy"], 0);
