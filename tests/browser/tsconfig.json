@@ -1,0 +1,7 @@
+{
+  // The probes drive another window, whose fakes have no static type: untyped
+  // parameters are allowed there, everything else is checked like the runtime.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noImplicitAny": false },
+  "include": ["*.js", "../../hemx-js/runtime/hemx.d.ts"]
+}

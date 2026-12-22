@@ -74,6 +74,39 @@ async fn report(State(probe): State<Arc<Probe>>, Json(value): Json<Value>) -> St
     }
 }
 
+/// The observing side of the suite: ES modules that `probe.html` loads.
+fn probe_scripts() -> Router<Arc<Probe>> {
+    macro_rules! scripts {
+        ($($name:literal),+ $(,)?) => {
+            [$((concat!("/", $name), include_str!(concat!("../", $name)))),+]
+        };
+    }
+    scripts![
+        "answers-probe.js",
+        "arrival-probe.js",
+        "errors-probe.js",
+        "forms-probe.js",
+        "ledger-probe.js",
+        "lifecycle-probe.js",
+        "native-forms.js",
+        "pages-probe.js",
+        "probe.js",
+        "review-probe.js",
+        "runtime-probe.js",
+        "streams-probe.js",
+        "timeouts-probe.js",
+        "wire-probe.js",
+    ]
+    .into_iter()
+    .fold(Router::new(), |router, (path, script)| {
+        let answer = (
+            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+            script,
+        );
+        router.route(path, get(move || async move { answer }))
+    })
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let (start_sender, start_receiver) = oneshot::channel();
@@ -93,29 +126,8 @@ async fn main() -> Result<(), Error> {
         .route("/not-hemx", get(|| async {
             Html("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Not a Hemx page</title><body></body></html>")
         }))
-        .route("/probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../probe.js"))
-        }))
         .route("/hemx.js", get(|| async {
             ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], hemx_js::RUNTIME_JS)
-        }))
-        .route("/runtime-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../runtime-probe.js"))
-        }))
-        .route("/forms-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../forms-probe.js"))
-        }))
-        .route("/review-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../review-probe.js"))
-        }))
-        .route("/answers-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../answers-probe.js"))
-        }))
-        .route("/arrival-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../arrival-probe.js"))
-        }))
-        .route("/pages-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../pages-probe.js"))
         }))
         .route("/review/{name}", get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
             let Some(batches) = hemx_browser_test::review_cases::sequence(&name) else { return Err(StatusCode::NOT_FOUND); };
@@ -125,29 +137,9 @@ async fn main() -> Result<(), Error> {
             }
             Ok(([(header::CONTENT_TYPE, "text/event-stream")], body))
         }))
-        .route("/timeouts-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../timeouts-probe.js"))
-        }))
-        .route("/ledger-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../ledger-probe.js"))
-        }))
-        .route("/errors-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../errors-probe.js"))
-        }))
+        .merge(probe_scripts())
         .route("/cases", get(cases))
         .route("/results", post(report))
-        .route("/wire-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../wire-probe.js"))
-        }))
-        .route("/native-forms.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../native-forms.js"))
-        }))
-        .route("/lifecycle-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../lifecycle-probe.js"))
-        }))
-        .route("/streams-probe.js", get(|| async {
-            ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../streams-probe.js"))
-        }))
         .with_state(probe)
         .merge(native_forms::routes())
         .merge(errors::routes())

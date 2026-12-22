@@ -48,7 +48,7 @@ pub fn assert_runtime(report: &Value, checked: &mut BTreeSet<String>, origin: &s
     );
     let request = |path: &str| {
         json!({"url": format!("{origin}{path}"), "credentials": "same-origin",
-            "headers": {"X-HEMX-Partial": "1", "Accept": "text/html"}})
+            "headers": {"X-HEMX-Partial": "1", "accept": "text/html"}})
     };
     assert_eq!(
         observed["requests"],

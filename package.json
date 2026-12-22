@@ -1,0 +1,18 @@
+{
+  "name": "hemx",
+  "private": true,
+  "license": "MIT",
+  "description": "Builds, formats, lints and type-checks the JavaScript of Hemx. Cargo needs none of it.",
+  "type": "module",
+  "scripts": {
+    "bundle": "esbuild hemx-js/runtime/main.js --bundle --format=iife --minify --target=es2022 --charset=utf8 --legal-comments=none --log-level=warning",
+    "build": "npm run --silent bundle > hemx-js/dist/hemx.js",
+    "fix": "biome check --write",
+    "check": "biome ci && tsc -p . && tsc -p tests/browser && npm run --silent bundle | cmp - hemx-js/dist/hemx.js"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

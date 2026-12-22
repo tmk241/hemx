@@ -22,6 +22,7 @@ canonical layout (`hemplate-fmt --check templates`); the build enforces it.
 Before finishing, run:
 
 ```console
+npm run check
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets --all-features
@@ -32,6 +33,11 @@ sh tests/browser/run.sh firefox
 sh tests/browser/run.sh chromium
 sh tests/browser/run.sh webkit
 ```
+
+`npm run check` needs `npm ci` once. It formats, lints and type-checks every
+JavaScript module strictly and compares `hemx-js/dist/hemx.js`, the script that
+ships, with what the modules in `hemx-js/runtime/` build. After a change run
+`npm run fix` and `npm run build`.
 
 `cargo test` only compiles the browser suite; `tests/browser/run.sh` runs it in a
 fresh profile (`webkit` uses Playwright's image through podman or docker). The

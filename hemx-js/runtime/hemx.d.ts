@@ -5,9 +5,7 @@ export interface ResourceId {
   id: number;
 }
 
-export type ScopeKey =
-  | { kind: "key"; value: string }
-  | { kind: "field"; value: string };
+export type ScopeKey = { kind: "key"; value: string } | { kind: "field"; value: string };
 
 export interface ResourceRef {
   resource: ResourceId;
@@ -16,8 +14,7 @@ export interface ResourceRef {
 
 /** Remove a live row, or place a row before another (`null`: at the end). */
 export type RowStep =
-  | { op: "remove"; key: string }
-  | { op: "place"; key: string; before: string | null };
+  { op: "remove"; key: string } | { op: "place"; key: string; before: string | null };
 
 export type PatchMode = "morph" | "replace";
 export type ScrollBlock = "start" | "center" | "end" | "nearest";
@@ -29,7 +26,14 @@ export type Effect =
   /** The collection holds exactly `order`; `rows` supplies new or changed rows. */
   | { kind: "rows"; target: ResourceRef; order: string[]; rows: [key: string, html: string][] }
   /** Change the collection from the order hash `from` to `to` by applying `steps`. */
-  | { kind: "rowsDelta"; target: ResourceRef; from: bigint; to: bigint; steps: RowStep[]; rows: [key: string, html: string][] }
+  | {
+      kind: "rowsDelta";
+      target: ResourceRef;
+      from: bigint;
+      to: bigint;
+      steps: RowStep[];
+      rows: [key: string, html: string][];
+    }
   | { kind: "focus"; target: ResourceRef; preventScroll: boolean }
   | { kind: "scroll"; target: ResourceRef; block: ScrollBlock; behavior: ScrollBehavior }
   | { kind: "visit"; url: string; history: HistoryMode }
@@ -86,13 +90,13 @@ export interface HemxNavigatedDetail {
 
 export interface HemxRuntime {
   readonly runtimeAbiVersion: number;
-  roots(): Element[];
-  rootOf(node: Element | null): Element | null;
+  roots: () => Element[];
+  rootOf: (node: Element | null) => Element | null;
   /** Throws a TypeError unless `root` is a connected, built `data-hemx-root` element. */
-  applyHtml(html: string, root: Element, title?: string | null): boolean;
+  applyHtml: (html: string, root: Element, title?: string | null) => boolean;
   /** Throws a TypeError unless `root` is a connected, built `data-hemx-root` element. */
-  applyBatch(buffer: ArrayBuffer, root: Element): boolean;
-  decodeBatch(buffer: ArrayBuffer): EffectBatch;
+  applyBatch: (buffer: ArrayBuffer, root: Element) => boolean;
+  decodeBatch: (buffer: ArrayBuffer) => EffectBatch;
 }
 
 declare global {

@@ -591,6 +591,21 @@ no `input` or `change` event (which would start input-triggered actions). To
 fill a field from the server, render it: put the field's slot with the value
 as its default, and with none to empty it again.
 
+## Working on the runtime
+
+
+The runtime is written as ES modules in `runtime/`, with their types in JSDoc
+comments. esbuild joins and minifies them into `dist/hemx.js`, the one script
+this crate embeds and names after its content. That file is checked in, so
+building an application needs no JavaScript tools. In the repository:
+
+```console
+npm ci          # Biome, TypeScript and esbuild, at the pinned versions
+npm run fix     # format and apply safe lint fixes
+npm run build   # write dist/hemx.js
+npm run check   # what CI requires: format, lint, strict types, dist up to date
+```
+
 ## Browser support
 
 The native browser suite passes in current Firefox, Chromium and WebKit

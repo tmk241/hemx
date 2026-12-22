@@ -1,156 +1,261 @@
 // Resource references are exact metadata, not selectors or first-match queries.
-function createResources(dom, { ROOT, ISLAND, RESOURCE, COLLECTION, KEY, ACTION }) {
-  function rootOf(node) {
-    for (let el = node; el; el = dom.parentElement(el)) {
-      if (dom.has(el, ROOT)) return el;
-      if (dom.has(el, ISLAND)) return null;
-    }
-    return null;
-  }
+import { ACTION, COLLECTION, ISLAND, KEY, RESOURCE, ROOT } from "./attributes.js";
+import { dom } from "./dom.js";
 
-  // HTML's interactive content: what a press activates by itself.
-  const INTERACTIVE = "a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap], " +
-    "input:not([type=hidden]), label, object, select, summary, textarea, video[controls], " +
-    "[contenteditable]:not([contenteditable=false])";
+/** @typedef {import("./hemx.d.ts").ResourceRef} ResourceRef */
+/** @typedef {import("./hemx.d.ts").ResourceId} ResourceId */
 
-  // Where a click counts. An island's inside is the island's, and so is a
-  // press that activates something there. Any other press the browser gives
-  // to the link or button around the island, so it counts where the island
-  // stands. Returns null for a press the island keeps. Other events never
-  // leave an island: nothing around it would act on them natively.
-  function pressPlace(event, root) {
-    let place = event.target;
-    let passed = [];
-    let left = false;
-    // The path goes on to the document and the window; `root`, whose
-    // listener this is, comes before them.
-    for (const node of event.composedPath()) {
-      if (!dom.element(node)) continue;
-      // The element around the island just left, also across a shadow tree.
-      if (left) place = node;
-      left = false;
-      if (node === root || dom.has(node, ROOT)) break;
-      passed.push(node);
-      if (!dom.has(node, ISLAND)) continue;
-      if (passed.some((el) => dom.matches(el, INTERACTIVE))) return null;
-      left = true;
-      passed = [];
+/**
+ * @param {Node | null | undefined} node
+ * @returns {Element | null}
+ */
+export function rootOf(node) {
+  for (let el = node ?? null; el; el = dom.parentElement(el)) {
+    if (dom.has(el, ROOT)) {
+      return /** @type {Element} */ (el);
     }
-    return left ? null : place;
+    if (dom.has(el, ISLAND)) {
+      return null;
+    }
   }
+  return null;
+}
 
-  function walk(scope, visit, owned) {
-    if (!scope || (owned && dom.has(scope, ISLAND) && !dom.has(scope, ROOT))) return;
-    const stack = [scope];
-    while (stack.length) {
-      const node = stack.pop();
-      if (owned && node !== scope && (dom.has(node, ROOT) || dom.has(node, ISLAND))) continue;
-      if (dom.element(node)) visit(node);
-      const children = dom.childNodes(node);
-      for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]);
-    }
-  }
+/**
+ * Whether `node` begins a root or an island of its own.
+ *
+ * @param {Node | null} node
+ */
+export const isBoundary = (node) => dom.has(node, ROOT) || dom.has(node, ISLAND);
 
-  const forEachElement = (scope, visit) => walk(scope, visit, false);
-  const forEachOwned = (scope, visit) => walk(scope, visit, true);
+/**
+ * Every node in `scope`; with `owned`, without nested roots and islands.
+ *
+ * @param {Node | null | undefined} scope
+ * @param {(el: Element) => void} visit
+ * @param {boolean} owned
+ */
+function walk(scope, visit, owned) {
+  if (!scope || (owned && dom.has(scope, ISLAND) && !dom.has(scope, ROOT))) {
+    return;
+  }
+  /** @type {Node[]} */
+  const stack = [scope];
+  for (let node = stack.pop(); node; node = stack.pop()) {
+    if (owned && node !== scope && isBoundary(node)) {
+      continue;
+    }
+    if (dom.element(node)) {
+      visit(node);
+    }
+    for (const child of dom.childNodes(node).reverse()) {
+      stack.push(child);
+    }
+  }
+}
 
-  // The same owned set as forEachOwned for one selector, in document order. The
-  // engine finds candidates; explicit ancestry keeps nested roots and islands out.
-  function select(scope, selector) {
-    if (!scope || (dom.has(scope, ISLAND) && !dom.has(scope, ROOT))) return [];
-    const found = dom.element(scope) && dom.matches(scope, selector) ? [scope] : [];
-    for (const node of dom.query(scope, selector)) {
-      let owned = true;
-      for (let el = node; el && el !== scope; el = dom.parentElement(el)) {
-        if (dom.has(el, ROOT) || dom.has(el, ISLAND)) { owned = false; break; }
-      }
-      if (owned) found.push(node);
-    }
-    return found;
-  }
-  function elements(scope, predicate) {
-    const found = [];
-    forEachOwned(scope, (node) => { if (predicate(node)) found.push(node); });
-    return found;
-  }
-  function firstElement(scope, predicate) {
-    let found = null;
-    forEachOwned(scope, (node) => { if (!found && node !== scope && predicate(node)) found = node; });
-    return found;
-  }
-  function unique(nodes, description) {
-    const found = [...new Set(nodes)];
-    if (found.length > 1) throw new Error(`hemx ambiguous ${description}`);
-    return found[0] || null;
-  }
-  const attrEquals = (node, name, value) => dom.attr(node, name) === String(value);
-  const marker = (resource) => resource.kind === "handle" ? ACTION : RESOURCE;
-  function bindings(scope, resource) {
-    return select(scope, dom.attrSelector(marker(resource), resource.id));
-  }
-  function nearestKey(node, scope) {
-    for (let current = node; current; current = dom.parentElement(current)) {
-      const key = dom.attr(current, KEY);
-      if (key !== null) return key;
-      if (current === scope || dom.has(current, ROOT) || dom.has(current, ISLAND)) break;
-    }
-    return null;
-  }
-  function collectionOwner(node, scope) {
-    for (let current = dom.parentElement(node); current; current = dom.parentElement(current)) {
-      if (dom.has(current, COLLECTION)) return current;
-      if (current === scope || dom.has(current, KEY) || dom.has(current, ROOT) || dom.has(current, ISLAND)) break;
-    }
-    return null;
-  }
-  function collectionRows(scope, containers, key) {
-    const owners = new Set(containers);
-    return select(scope, dom.attrSelector(KEY, key)).filter((node) => owners.has(collectionOwner(node, scope)));
-  }
+/**
+ * @param {Node} scope
+ * @param {(el: Element) => void} visit
+ */
+export const forEachElement = (scope, visit) => walk(scope, visit, false);
 
-  // A key on a Rows target scopes one collection instance; row keys never
-  // participate in finding the collection itself.
-  function collectionTarget(scope, ref) {
-    if (ref.resource.kind !== "slot" || (ref.scope && ref.scope.kind !== "key")) {
-      throw new Error("hemx Rows require a slot destination");
-    }
-    const bound = bindings(scope, ref.resource);
-    const containers = bound.filter((node) => dom.has(node, COLLECTION));
-    if (bound.length && !containers.length) throw new Error("hemx Rows require data-hemx-collection");
-    const matches = ref.scope ? containers.filter((node) => nearestKey(node, scope) === ref.scope.value) : containers;
-    return unique(matches, `collection destination ${ref.resource.id}`);
-  }
+/**
+ * @param {Node | null} scope
+ * @param {(el: Element) => void} visit
+ */
+export const forEachOwned = (scope, visit) => walk(scope, visit, true);
 
-  function fieldTargets(scope, ref) {
-    if (ref.resource.kind !== "form" || !ref.scope || ref.scope.kind !== "field") {
-      throw new Error("hemx field scope requires a form resource");
+/**
+ * @param {Element} node
+ * @param {Node} scope
+ */
+function isOwned(node, scope) {
+  /** @type {Element | null} */
+  let el = node;
+  while (el && el !== scope) {
+    if (isBoundary(el)) {
+      return false;
     }
-    const form = unique(bindings(scope, ref.resource), `form resource ${ref.resource.id}`);
-    if (!form) return [];
-    const named = dom.attrSelector("name", ref.scope.value);
-    if (form instanceof HTMLFormElement) {
-      const controls = new Set(dom.formControls(form));
-      return select(scope, named).filter((node) =>
-        controls.has(node) || (node instanceof HTMLInputElement && node.type === "image" && node.form === form));
+    el = dom.parentElement(el);
+  }
+  return true;
+}
+
+/**
+ * The same owned set as forEachOwned for one selector, in document order. The
+ * engine finds candidates; explicit ancestry keeps nested roots and islands out.
+ *
+ * @param {Node | null} scope
+ * @param {string} selector
+ * @returns {Element[]}
+ */
+export function select(scope, selector) {
+  if (!scope || (dom.has(scope, ISLAND) && !dom.has(scope, ROOT))) {
+    return [];
+  }
+  const own = dom.element(scope) && dom.matches(scope, selector) ? [scope] : [];
+  return [...own, ...dom.query(scope, selector).filter((node) => isOwned(node, scope))];
+}
+
+/**
+ * @param {Node | null} scope
+ * @param {(el: Element) => boolean} predicate
+ */
+export function elements(scope, predicate) {
+  /** @type {Element[]} */
+  const found = [];
+  forEachOwned(scope, (node) => {
+    if (predicate(node)) {
+      found.push(node);
     }
+  });
+  return found;
+}
+
+/**
+ * @param {Element[]} nodes
+ * @param {string} description
+ */
+function unique(nodes, description) {
+  const found = [...new Set(nodes)];
+  if (found.length > 1) {
+    throw new Error(`hemx ambiguous ${description}`);
+  }
+  return found[0] ?? null;
+}
+
+/**
+ * @param {Node} node
+ * @param {string} name
+ * @param {string | number} value
+ */
+export const attrEquals = (node, name, value) => dom.attr(node, name) === String(value);
+
+/**
+ * @param {Node} scope
+ * @param {ResourceId} resource
+ */
+function bindings(scope, resource) {
+  const marker = resource.kind === "handle" ? ACTION : RESOURCE;
+  return select(scope, dom.attrSelector(marker, resource.id));
+}
+
+/**
+ * @param {Element} node
+ * @param {Node} scope
+ */
+export function nearestKey(node, scope) {
+  /** @type {Element | null} */
+  let current = node;
+  while (current) {
+    const key = dom.attr(current, KEY);
+    if (key !== null) {
+      return key;
+    }
+    if (current === scope || isBoundary(current)) {
+      break;
+    }
+    current = dom.parentElement(current);
+  }
+  return null;
+}
+
+/**
+ * @param {Element} node
+ * @param {Node} scope
+ */
+function collectionOwner(node, scope) {
+  let current = dom.parentElement(node);
+  while (current) {
+    if (dom.has(current, COLLECTION)) {
+      return current;
+    }
+    if (current === scope || dom.has(current, KEY) || isBoundary(current)) {
+      break;
+    }
+    current = dom.parentElement(current);
+  }
+  return null;
+}
+
+/**
+ * @param {Node} scope
+ * @param {Element[]} containers
+ * @param {string} key
+ */
+function collectionRows(scope, containers, key) {
+  const owners = new Set(containers);
+  return select(scope, dom.attrSelector(KEY, key)).filter((node) => {
+    const owner = collectionOwner(node, scope);
+    return owner !== null && owners.has(owner);
+  });
+}
+
+/**
+ * A key on a Rows target scopes one collection instance; row keys never
+ * participate in finding the collection itself.
+ *
+ * @param {Node} scope
+ * @param {ResourceRef} ref
+ */
+export function collectionTarget(scope, ref) {
+  if (ref.resource.kind !== "slot" || (ref.scope && ref.scope.kind !== "key")) {
+    throw new Error("hemx Rows require a slot destination");
+  }
+  const bound = bindings(scope, ref.resource);
+  const containers = bound.filter((node) => dom.has(node, COLLECTION));
+  if (bound.length > 0 && containers.length === 0) {
+    throw new Error("hemx Rows require data-hemx-collection");
+  }
+  const key = ref.scope?.value;
+  const matches =
+    key === undefined ? containers : containers.filter((node) => nearestKey(node, scope) === key);
+  return unique(matches, `collection destination ${ref.resource.id}`);
+}
+
+/**
+ * @param {Node} scope
+ * @param {ResourceRef} ref
+ */
+export function fieldTargets(scope, ref) {
+  if (ref.resource.kind !== "form" || ref.scope?.kind !== "field") {
+    throw new Error("hemx field scope requires a form resource");
+  }
+  const form = unique(bindings(scope, ref.resource), `form resource ${ref.resource.id}`);
+  if (!form) {
+    return [];
+  }
+  const named = dom.attrSelector("name", ref.scope.value);
+  if (!(form instanceof HTMLFormElement)) {
     return select(form, named);
   }
+  /** @type {Set<Element>} */
+  const controls = new Set(dom.formControls(form));
+  return select(scope, named).filter(
+    (node) =>
+      controls.has(node) ||
+      (node instanceof HTMLInputElement && node.type === "image" && node.form === form),
+  );
+}
 
-  function targetFor(scope, ref) {
-    if (ref.scope && ref.scope.kind === "field") {
-      return unique(fieldTargets(scope, ref), `form field ${ref.scope.value}`);
-    }
-    const all = bindings(scope, ref.resource);
-    const containers = all.filter((node) => dom.has(node, COLLECTION));
-    if (ref.scope && ref.scope.kind === "key") {
-      const matches = containers.length && ref.resource.kind === "slot"
-        ? collectionRows(scope, containers, ref.scope.value)
-        : all.filter((node) => nearestKey(node, scope) === ref.scope.value);
-      return unique(matches, `keyed resource ${ref.resource.id}/${ref.scope.value}`);
-    }
-    return unique(containers.length ? containers : all, `resource ${ref.resource.id}`);
+/**
+ * @param {Node} scope
+ * @param {ResourceRef} ref
+ */
+export function targetFor(scope, ref) {
+  if (ref.scope?.kind === "field") {
+    return unique(fieldTargets(scope, ref), `form field ${ref.scope.value}`);
   }
-
-  return { rootOf, pressPlace, forEachElement, forEachOwned, select, firstElement, elements, unique,
-    attrEquals, targetFor, collectionTarget, nearestKey, collectionOwner, collectionRows, fieldTargets };
+  const all = bindings(scope, ref.resource);
+  const containers = all.filter((node) => dom.has(node, COLLECTION));
+  if (ref.scope) {
+    const key = ref.scope.value;
+    const matches =
+      containers.length > 0 && ref.resource.kind === "slot"
+        ? collectionRows(scope, containers, key)
+        : all.filter((node) => nearestKey(node, scope) === key);
+    return unique(matches, `keyed resource ${ref.resource.id}/${key}`);
+  }
+  return unique(containers.length > 0 ? containers : all, `resource ${ref.resource.id}`);
 }

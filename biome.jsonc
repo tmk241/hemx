@@ -1,0 +1,94 @@
+// All handwritten JavaScript of Hemx: every stable rule is an error, and a rule
+// is off only with its reason here. `npm run check` proves it.
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "hemx-js/runtime/**",
+      "tests/browser/**/*.js",
+      "*.json",
+      "*.jsonc",
+      "!package-lock.json"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "linter": {
+    // Rules for frameworks that are not used here find nothing true.
+    "domains": {
+      "next": "none",
+      "playwright": "none",
+      "qwik": "none",
+      "react": "none",
+      "solid": "none",
+      "vue": "none"
+    },
+    "rules": {
+      "preset": "all",
+      "style": {
+        // A choice between two values is an expression; nesting them is an error.
+        "noTernary": "off",
+        // The wire format, the order hash and DOM node types are numbers by
+        // definition, named where they are read.
+        "noMagicNumbers": "off",
+        // A loop that skips what is not its concern says so first.
+        "noContinue": "off",
+        // An export stands with the function it exports.
+        "useExportsLast": "off",
+        // The runtime runs in a window, and `window` says whose timer it is.
+        "useGlobalThis": "off",
+        // Its errors are one small family.
+        "noExcessiveClassesPerFile": { "level": "error", "options": { "maxClasses": 3 } },
+        // setAttributeNS and the like keep the names the DOM gives them.
+        "useNamingConvention": { "level": "error", "options": { "strictCase": false } }
+      },
+      "suspicious": {
+        // The wire format and the order hash are bit arithmetic.
+        "noBitwiseOperators": "off",
+        // An effect may navigate and a page is applied like an effect: the two
+        // sides call each other. No module uses another while it loads.
+        "noImportCycles": "off"
+      },
+      "performance": {
+        // The parts of a body, and attempts of a request, follow each other.
+        "noAwaitInLoops": "off"
+      },
+      "security": {
+        // It takes CSS selectors for secrets.
+        "noSecrets": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      // A probe lists cases in order, as long as it has cases; its fakes stand
+      // in for browser APIs that are asynchronous, or do nothing.
+      "includes": ["tests/browser/**"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "noExcessiveLinesPerFunction": "off"
+          },
+          "style": {
+            "noExcessiveLinesPerFile": "off",
+            "noIncrementDecrement": "off",
+            // Forms whose controls hide the properties under test are found by id.
+            "useDomQuerySelector": "off",
+            "useThisInClassMethods": "off"
+          },
+          "suspicious": {
+            "noEmptyBlockStatements": "off",
+            // It cannot see what another window's listener changes meanwhile.
+            "noUnnecessaryConditions": "off",
+            "useAwait": "off"
+          }
+        }
+      }
+    },
+    {
+      // The published types name the global `hemx` as their default.
+      "includes": ["hemx-js/runtime/hemx.d.ts"],
+      "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
+    }
+  ]
+}

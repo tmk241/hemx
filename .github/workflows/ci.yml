@@ -36,6 +36,17 @@ jobs:
         with:
           command: check
           command-arguments: licenses sources
+  # Formatting, lint and strict types of all JavaScript, and that the shipped
+  # script is what the checked-in modules build.
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run check
   # Runs the shipped runtime against native DOM, forms and canonical wire bytes;
   # cargo test only compiles this suite.
   browser:

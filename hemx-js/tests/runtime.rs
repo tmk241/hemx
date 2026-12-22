@@ -27,14 +27,15 @@ fn runtime_ships_typescript_definitions_for_the_public_api() {
     assert!(source.contains("fingerprint: bigint"));
     assert!(source.contains("export type Effect ="));
     assert!(source.contains("interface Window"));
-    // The browser suite checks that window.hemx exposes exactly these members.
+    // `tsc` checks that the runtime implements them, and the browser suite that
+    // window.hemx exposes exactly these members.
     for member in [
-        "readonly runtimeAbiVersion: number",
-        "roots(): Element[]",
-        "rootOf(node: Element | null): Element | null",
-        "applyHtml(",
-        "applyBatch(",
-        "decodeBatch(buffer: ArrayBuffer): EffectBatch",
+        "runtimeAbiVersion:",
+        "roots:",
+        "rootOf:",
+        "applyHtml:",
+        "applyBatch:",
+        "decodeBatch:",
     ] {
         assert!(source.contains(member), "missing {member}");
     }
