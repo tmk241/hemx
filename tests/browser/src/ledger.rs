@@ -143,6 +143,7 @@ pub fn assert_ledger(report: &Value, checked: &mut BTreeSet<String>) {
         serde_json::json!([]),
         "an attempt its resend recovered is no outcome"
     );
+    assert_eq!(lost["idle"], 2, "once after each submission");
     assert_eq!(lost["outlet"], "");
     assert_eq!(lost["busy"], false);
     assert_eq!(lost["disabled"], false);

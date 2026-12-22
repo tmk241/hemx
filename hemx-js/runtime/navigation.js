@@ -42,7 +42,11 @@ import { applyResponse, discard, requireCurrentBuild } from "./responses.js";
 
 /** @typedef {{ controller: AbortController, mode: Mode, done: Promise<Landing> }} Navigation */
 
-/** @typedef {{ root: Element, url: URL, wish: Wish, signal: AbortSignal, another: boolean }} Visit */
+/**
+ * `another` is whether it brings another page than the one shown when it answers.
+ *
+ * @typedef {{ root: Element, url: URL, wish: Wish, signal: AbortSignal, another: boolean }} Visit
+ */
 
 const UNSHOWABLE = "hemx refetch brought no page this root can show";
 
@@ -219,7 +223,7 @@ function land(visit) {
  * @returns {Promise<Landing>}
  */
 async function showPage(visit) {
-  const { root, url, wish, signal, another } = visit;
+  const { root, url, wish, signal } = visit;
   const { mode, settle, asked } = wish;
   // Another origin, or an entry being left that cannot be marked for its way
   // back, is an ordinary navigation.
@@ -242,8 +246,10 @@ async function showPage(visit) {
     discard(response);
     throw response.redirected ? new Error(UNSHOWABLE) : httpError(response.status);
   }
+  // What is shown may have changed since this navigation started.
+  visit.another = mode !== "refresh" && pageOf(url) !== shown.page;
   // applyResponse checks the signal again after reading the body.
-  const answer = { ...asked, navigation: another };
+  const answer = { ...asked, navigation: visit.another };
   const result = await applyResponse(response, root, { settle, signal, answer });
   if (result === true) {
     land(visit);
@@ -271,9 +277,7 @@ async function visitPage(root, href, wish, signal) {
   /** @type {Visit | null} */
   let visit = null;
   try {
-    const url = navigationUrl(href);
-    const another = wish.mode !== "refresh" && pageOf(url) !== shown.page;
-    visit = { root, url, wish, signal, another };
+    visit = { root, url: navigationUrl(href), wish, signal, another: false };
     return await showPage(visit);
   } catch (rejection) {
     // Prefer the caller's own abort reason; WebKit rejects with AbortError.

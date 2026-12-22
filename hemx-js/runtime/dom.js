@@ -166,7 +166,15 @@ function holdsState(node) {
   );
 }
 
+const { getElementById } = Document.prototype;
+
 export const dom = {
+  /**
+   * @param {string} id
+   * @returns {Element | null}
+   */
+  byId: (id) => apply(getElementById, document, [id]),
+
   nodeType,
   parentNode,
   ownerDocument,

@@ -209,6 +209,12 @@ const INTERACTIVE = [
 ].join();
 
 /**
+ * @param {EventTarget} target
+ * @returns {target is Element}
+ */
+const isElement = (target) => target instanceof Node && dom.element(target);
+
+/**
  * Where a click counts. An island's inside is the island's, and so is a press
  * that activates something there. Any other press the browser gives to the link
  * or button around the island, so it counts where the island stands. Returns
@@ -219,16 +225,13 @@ const INTERACTIVE = [
  * @param {Element} root
  */
 export function pressPlace(event, root) {
-  let place = event.target instanceof Element ? event.target : null;
+  let place = event.target instanceof Node ? event.target : null;
   let left = false;
   /** @type {Element[]} */
   let passed = [];
   // The path goes on to the document and the window; `root`, whose listener
   // this is, comes before them.
-  for (const node of event.composedPath()) {
-    if (!(node instanceof Element)) {
-      continue;
-    }
+  for (const node of event.composedPath().filter(isElement)) {
     // The element around the island just left, also across a shadow tree.
     place = left ? node : place;
     left = false;

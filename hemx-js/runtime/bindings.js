@@ -9,7 +9,11 @@ import { closestInRoot, isBuilt, isLive } from "./roots.js";
 import { schedule } from "./scheduling.js";
 import { baseTarget, isSubmitter } from "./submissions.js";
 
-/** @typedef {{ event: Event, root: Element, target: Element }} Happening */
+/**
+ * `target` may be a text node: dragging selected text starts at one.
+ *
+ * @typedef {{ event: Event, root: Element, target: Node }} Happening
+ */
 
 /** @type {WeakSet<Element>} */
 const boundRoots = new WeakSet();
@@ -153,7 +157,7 @@ export function bindEvents(root) {
       // A press may leave an island for the link or button around it, as it
       // does for the browser; nothing else that happens in one is ours.
       const place = name === "click" ? pressPlace(event, root) : event.target;
-      if (place instanceof Element && rootOf(place) === root) {
+      if (place instanceof Node && rootOf(place) === root) {
         listener({ event, root, target: place });
       }
     });

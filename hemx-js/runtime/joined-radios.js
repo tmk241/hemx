@@ -77,7 +77,7 @@ function formOf(insertion, radio) {
   if (id === null) {
     return closest(insertion, radio, isForm);
   }
-  const [live] = dom.query(document, dom.attrSelector("id", id));
+  const live = dom.byId(id);
   const kept = live && !isLeaving(insertion, live) ? live : null;
   const [arriving = null] = findAll(insertion.nodes, (el) => dom.attr(el, "id") === id);
   if (kept && arriving) {

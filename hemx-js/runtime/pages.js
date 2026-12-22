@@ -91,11 +91,14 @@ function planUpdates(root, part) {
   });
   /** @type {Update[]} */
   const updates = [];
+  // Every part is checked, also after one without a place.
+  let isPlaced = true;
   for (const source of sources) {
     const ref = partRef(source, part);
     const target = dom.has(source, COLLECTION) ? collectionTarget(root, ref) : targetFor(root, ref);
     if (!target) {
-      return null;
+      isPlaced = false;
+      continue;
     }
     const isOverlapping = updates.some(
       (update) => dom.contains(update.target, target) || dom.contains(target, update.target),
@@ -105,7 +108,7 @@ function planUpdates(root, part) {
     }
     updates.push({ target, source });
   }
-  return updates;
+  return isPlaced ? updates : null;
 }
 
 /**

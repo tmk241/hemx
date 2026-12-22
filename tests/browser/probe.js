@@ -222,6 +222,13 @@ const HANDLE = /^\d+$/u;
       }),
     );
     await observe(
+      "effect-focus-enabled",
+      root(
+        '<form data-hemx-resource="2"><button id="off" name="choice" disabled>A</button><button id="on" name="choice">B</button></form>',
+      ),
+      (w, d) => ({ accepted: apply(w, d, "focus-radio"), focused: d.activeElement.id }),
+    );
+    await observe(
       "effect-focus-radio",
       root(
         '<form data-hemx-resource="2"><input id="first" type="radio" name="choice" value="a"><input id="checked" type="radio" name="choice" value="b" checked><input id="disabled" type="radio" name="choice" value="c" disabled></form>',

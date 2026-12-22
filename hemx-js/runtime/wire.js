@@ -240,7 +240,8 @@ const scroll = (reader) => ({
 const NOT_IN_URL =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses.
   /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\\]/u;
-const AUTHORITY = /^https?:\/\/(?<authority>[^/?#]*)/iu;
+// Not the `i` flag: with `u` it takes U+017F for an s.
+const AUTHORITY = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/(?<authority>[^/?#]*)/u;
 const HOST =
   /^(?:\[(?<address>[0-9a-fA-F:.]*)\]|(?<name>[A-Za-z0-9.-]*))(?::(?<port>[0-9]{1,5}))?$/u;
 

@@ -162,7 +162,9 @@ function byKey(radios) {
   /** @type {Map<object, Radio[]>} */
   const groups = new Map();
   for (const radio of radios) {
-    groups.set(radio.key, [...(groups.get(radio.key) ?? []), radio]);
+    const group = groups.get(radio.key) ?? [];
+    group.push(radio);
+    groups.set(radio.key, group);
   }
   return groups;
 }

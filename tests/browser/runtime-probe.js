@@ -64,7 +64,7 @@ export async function observeRuntimeCases({ observe, root, waitFor, pause }) {
   await observe(
     "runtime-drag-drop",
     root(
-      '<ul><li id="item" data-hemx-key="7" draggable="true">Item</li></ul><div id="zone" data-hemx-action="9" data-hemx-on="drop" data-tooltip="Drop here" data-hemx-param-list="inbox">Drop</div>',
+      '<ul><li id="other" data-hemx-key="6" draggable="true">Other</li><li id="item" data-hemx-key="7" draggable="true">Item</li></ul><div id="zone" data-hemx-action="9" data-hemx-on="drop" data-tooltip="Drop here" data-hemx-param-list="inbox">Drop</div>',
     ),
     async (w, d) => {
       // Synthetic drag events: the probe checks the runtime's key transfer, not
@@ -76,9 +76,12 @@ export async function observeRuntimeCases({ observe, root, waitFor, pause }) {
           cancelable: true,
           dataTransfer: transfer,
         });
-        d.querySelector(`#${id}`).dispatchEvent(event);
+        const el = d.querySelector(`#${id}`);
+        // Dragging selected text starts at its text node.
+        (id === "item" ? el.firstChild : el).dispatchEvent(event);
         return event.defaultPrevented;
       };
+      fire("other", "dragstart");
       fire("item", "dragstart");
       const overAccepted = fire("zone", "dragover");
       fire("zone", "drop");

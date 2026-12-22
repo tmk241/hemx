@@ -94,6 +94,8 @@ pub fn assert_report(report: &Value, origin: &str) {
             observed,
             &json!({"accepted": true, "focused": "target", "scrollY": 0, "diagnostics": []})
         );
+        let observed = case(report, &mut checked, "effect-focus-enabled");
+        assert_eq!(observed, &json!({"accepted": true, "focused": "on"}));
         let observed = case(report, &mut checked, "effect-focus-radio");
         assert_eq!(
             observed,

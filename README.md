@@ -121,14 +121,17 @@ them, rebuild templates, server and runtime together.
 ```toml
 [dependencies]
 hemplate = "0.7.0"
-hemx = "0.11.0"
-hemx-axum = "0.11.0"
+hemx = "0.11.1"
+hemx-axum = "0.11.1"
 
 [build-dependencies]
-hemx-build = "0.11.0"
+hemx-build = "0.11.1"
 ```
 
 ## Changes in 0.11
+
+0.11.1 changes no behaviour and no interface. The browser runtime is written as
+typed ES modules and ships minified: 22 KB instead of 39 KB compressed.
 
 Since 0.10.0:
 

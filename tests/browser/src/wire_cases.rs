@@ -204,6 +204,8 @@ fn visit_parity() -> Value {
         "?page=2",
         "//example.com/path",
         "javascript:alert(1)",
+        // Case folding with Unicode would take U+017F for an s.
+        "http\u{17f}://example.com/",
         "http://?x",
         "http://:80/",
         "http://[broken/",

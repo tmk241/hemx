@@ -200,13 +200,17 @@ const isLost = ({ token, url }, error) =>
   ["TimeoutError", "TypeError"].includes(nameOf(error));
 
 /**
- * One network execution with its own deadline and pending state. Returns the
- * error of a submission that may have been lost, null when it was answered.
+ * One network execution with its own deadline and pending state and, after a
+ * lost or late response from a ledger-backed action, at most one resend with the
+ * same token. What comes of that is what the action came to: a lost attempt alone
+ * is not its outcome. The resend starts at once, so that the action never looks
+ * settled in between.
  *
  * @param {Submitted} submitted
  * @param {Promise<void>} done
+ * @param {boolean} [isResend]
  */
-async function attempt(submitted, done) {
+async function attempt(submitted, done, isResend = false) {
   const { request, target, owner, timeoutMs } = submitted;
   const abort = new AbortController();
   request.abort = abort;
@@ -224,43 +228,37 @@ async function attempt(submitted, done) {
     }
     release();
   };
+  /** @type {unknown} */
+  let lost = null;
   try {
     await exchange(submitted, abort, settle);
-    return null;
+    return;
   } catch (rejection) {
-    const error = reasonFor(rejection, abort.signal);
-    if (!isLost(submitted, error)) {
-      throw error;
+    lost = reasonFor(rejection, abort.signal);
+    if (isResend || !isLost(submitted, lost)) {
+      throw lost;
     }
-    return error;
   } finally {
     settle();
     activeRequests.delete(abort);
   }
+  if (isEnded(submitted)) {
+    return;
+  }
+  // Without its element nothing is sent again, so the loss is the outcome.
+  if (!isInPlace(submitted)) {
+    throw lost;
+  }
+  await attempt(submitted, done, true);
 }
 
-/**
- * The first attempt and, after a lost or late response from a ledger-backed
- * action, at most one resend with the same token. What comes of that is what
- * the action came to: a lost attempt alone is not its outcome.
- *
- * @param {Submitted} submitted
- */
+/** @param {Submitted} submitted */
 async function execute(submitted) {
   const { promise: done, resolve: finish } = settled();
   try {
-    if (isEnded(submitted) || !isInPlace(submitted)) {
-      return;
-    }
-    clearError(submitted.owner);
-    const lost = await attempt(submitted, done);
-    if (lost === null || isEnded(submitted)) {
-      return;
-    }
-    // Without its element nothing is sent again, so the loss is the outcome.
-    const again = isInPlace(submitted) ? await attempt(submitted, done) : lost;
-    if (again !== null) {
-      throw again;
+    if (!isEnded(submitted) && isInPlace(submitted)) {
+      clearError(submitted.owner);
+      await attempt(submitted, done);
     }
   } finally {
     finish();

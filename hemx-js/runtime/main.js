@@ -1,5 +1,6 @@
 // The runtime's entry: binds the document and offers `window.hemx`.
 import { withAnswer } from "./answering.js";
+import { dom } from "./dom.js";
 import { applyBatch } from "./effects.js";
 import { tellApplied } from "./events.js";
 import { leaveEntry, markOf, pageOf, rootFromLocator } from "./history.js";
@@ -54,7 +55,7 @@ window.addEventListener("popstate", (event) => {
  * @param {() => boolean} apply
  */
 function applyOwn(root, apply) {
-  if (!(root instanceof Element && activeRoot(root) && isBuilt(root))) {
+  if (!(dom.element(root) && activeRoot(root) && isBuilt(root))) {
     throw new TypeError(
       "hemx requires a connected data-hemx-root element with its data-hemx-build",
     );

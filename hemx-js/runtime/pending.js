@@ -140,10 +140,12 @@ export function beginPending(el, root) {
     : [];
   /** @typedef {{ lay: (el: Element) => void, lift: (el: Element) => void }} Overlay */
   /** @type {[Overlay, Element][]} */
-  const laid = [[busy, el]];
+  const laid = [];
+  // First, since a class the browser refuses must leave nothing behind.
   if (name) {
     laid.push([pendingClass(name), el]);
   }
+  laid.push([busy, el]);
   for (const node of indicators) {
     laid.push([indicator, node]);
   }

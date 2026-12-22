@@ -40,7 +40,7 @@ pub fn assert_wire_report(report: &Value, checked: &mut BTreeSet<String>) {
     // The browser decoder's verdict on every Visit URL is `is_visit_url`'s.
     let observed = case(report, checked, "wire-visit-parity");
     let verdicts = observed.as_array().expect("Visit URL verdicts");
-    assert_eq!(verdicts.len(), 24);
+    assert_eq!(verdicts.len(), 25);
     for verdict in verdicts {
         let url = verdict[0].as_str().unwrap();
         let rust = hemx::advanced::is_visit_url(url);

@@ -161,7 +161,7 @@ function applyPatch(root, op) {
 }
 
 /** @param {Element} field */
-const isEnabled = (field) => !(isInputControl(field) && field.disabled);
+const isEnabled = (field) => !("disabled" in field && field.disabled);
 
 /** @param {Element} field */
 const isChosenRadio = (field) =>
