@@ -195,6 +195,12 @@ pub fn assert_answers(report: &Value, checked: &mut BTreeSet<String>) {
         "a batch of the stream that was left is not shown"
     );
 
+    let observed = case(report, checked, "answer-stream-late-end");
+    assert_eq!(
+        observed,
+        &json!({"kept": 1, "afterLateEnd": 2, "afterOwnEnd": 2}),
+        "an end said for the drawing before is not this one's"
+    );
     let observed = case(report, checked, "answer-stream-again");
     assert_eq!(
         observed,

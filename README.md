@@ -121,14 +121,17 @@ them, rebuild templates, server and runtime together.
 ```toml
 [dependencies]
 hemplate = "0.7.0"
-hemx = "0.11.1"
-hemx-axum = "0.11.1"
+hemx = "0.11.2"
+hemx-axum = "0.11.2"
 
 [build-dependencies]
-hemx-build = "0.11.1"
+hemx-build = "0.11.2"
 ```
 
 ## Changes in 0.11
+
+0.11.2 keeps a page's stream when the end of the one before it arrives late: after
+a page was drawn again with the same `data-hemx-sse`, it could stay without one.
 
 0.11.1 changes no behaviour and no interface. The browser runtime is written as
 typed ES modules and ships minified: 22 KB instead of 39 KB compressed.

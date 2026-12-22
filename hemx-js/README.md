@@ -358,7 +358,8 @@ closes the `EventSource` instead of letting it reconnect, and does not reopen
 that URL, also after a script removes and restores the attribute or the root;
 another URL starts a new stream. A page answer starts over, as loading the page
 would: if it renders `data-hemx-sse` again, even with the same URL, the stream
-opens again. A page that has nothing left to follow omits the attribute; one that
+opens again. An end that arrives only after the page was drawn again belongs to
+the drawing before, and the stream opens once more. A page that has nothing left to follow omits the attribute; one that
 always renders it and whose stream ends with a `Visit` to that page would go
 round in circles.
 Removing the attribute or the root also closes the stream.

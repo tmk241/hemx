@@ -21,11 +21,25 @@ const sources = new WeakMap();
 const ended = new WeakMap();
 
 /**
+ * Open streams whose page was drawn again since they opened. Their end may have
+ * been on its way already: it was said for the drawing before.
+ *
+ * @type {WeakSet<EventSource>}
+ */
+const redrawn = new WeakSet();
+
+/**
  * A page says anew which stream it follows, also one that had ended.
  *
  * @param {Element} root
  */
-export const followStreamAgain = (root) => ended.delete(root);
+export function followStreamAgain(root) {
+  ended.delete(root);
+  const source = sources.get(root);
+  if (source) {
+    redrawn.add(source);
+  }
+}
 
 /** @param {Element} el */
 export const hasStream = (el) => sources.has(el);
@@ -91,6 +105,10 @@ function openStream(root, url) {
   listen("error", () => emit(root, "hemx:sse-error", "SSE connection failed"));
   listen("hemx-end", () => {
     closeStream(root);
+    if (redrawn.has(source)) {
+      openStream(root, url);
+      return;
+    }
     ended.set(root, (ended.get(root) ?? new Set()).add(url));
   });
   sources.set(root, source);

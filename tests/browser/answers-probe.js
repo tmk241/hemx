@@ -1,6 +1,23 @@
 // Observations only: Rust owns the expected outcomes. These cases are about
 // what an answer shows: the whole page it renders, whatever its status, and
 // what the person is told when there is nothing to show.
+
+/** Streams under the probe's control: `w.streams`, in the order they opened. */
+function fakeStreams(w) {
+  w.streams = [];
+  w.EventSource = class extends w.EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      this.closed = false;
+      w.streams.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+}
+
 export async function observeAnswerCases({ observe, root, cases, waitFor, pause }) {
   /** @type {(w: any, body: string, how?: { status?: number, attributes?: string,
    *   headers?: Record<string, string> }) => Response} */
@@ -712,15 +729,7 @@ export async function observeAnswerCases({ observe, root, cases, waitFor, pause 
     },
     {
       beforeRuntime: (w) => {
-        w.streams = [];
-        w.EventSource = class extends w.EventTarget {
-          constructor(url) {
-            super();
-            this.url = url;
-            w.streams.push(this);
-          }
-          close() {}
-        };
+        fakeStreams(w);
         w.fetch = async () => w.reply();
       },
     },
@@ -752,15 +761,36 @@ export async function observeAnswerCases({ observe, root, cases, waitFor, pause 
     },
     {
       beforeRuntime: (w) => {
-        w.streams = [];
-        w.EventSource = class extends w.EventTarget {
-          constructor(url) {
-            super();
-            this.url = url;
-            w.streams.push(this);
-          }
-          close() {}
-        };
+        fakeStreams(w);
+      },
+    },
+  );
+
+  // The end of a stream may still be on its way when the page is drawn again: it
+  // was said for the drawing before, and this one still needs its stream.
+  await observe(
+    "answer-stream-late-end",
+    `<main data-hemx-root data-hemx-build="0" data-hemx-sse="/live">${go}<p id="text">one</p></main>`,
+    async (w, d) => {
+      const seen = track(d);
+      await waitFor(() => w.streams.length === 1, "the stream");
+      d.querySelector("#go").click();
+      await waitFor(() => seen.length > 0, "navigation");
+      const kept = w.streams.length;
+      w.streams[0].dispatchEvent(new w.Event("hemx-end"));
+      await pause(50);
+      const afterLateEnd = w.streams.length;
+      w.streams.at(-1).dispatchEvent(new w.Event("hemx-end"));
+      await pause(50); // Ended for this drawing too: no circle.
+      return { kept, afterLateEnd, afterOwnEnd: w.streams.length };
+    },
+    {
+      beforeRuntime: (w) => {
+        fakeStreams(w);
+        w.fetch = async () =>
+          html(w, `${go}<p id="text">two</p>`, {
+            attributes: 'data-hemx-build="0" data-hemx-sse="/live"',
+          });
       },
     },
   );
@@ -791,18 +821,7 @@ export async function observeAnswerCases({ observe, root, cases, waitFor, pause 
     },
     {
       beforeRuntime: (w) => {
-        w.streams = [];
-        w.EventSource = class extends w.EventTarget {
-          constructor(url) {
-            super();
-            this.url = url;
-            this.closed = false;
-            w.streams.push(this);
-          }
-          close() {
-            this.closed = true;
-          }
-        };
+        fakeStreams(w);
         w.fetch = async () =>
           html(w, `${go}<p id="text">two</p>`, {
             attributes: 'data-hemx-build="0" data-hemx-sse="/live"',

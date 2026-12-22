@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "hemx"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "hemplate",
  "hemx-core",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-axum"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "axum",
  "futures-util",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-build"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "hemplate-core",
  "hemplate-fmt",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-core"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "hemplate-runtime",
  "serde",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-derive"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-js"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "hemplate-runtime",
  "sha2",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "hemx-test"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "axum",
  "hemx-axum",
