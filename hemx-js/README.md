@@ -128,9 +128,9 @@ document would have done for the window and the focus:
   is reached through history. A `focus()` effect in the answer that navigates
   applies to the page being left; `autofocus` is how the page that arrives
   says where the focus belongs.
-- **A form at work is no arrival.** A form that navigates while it holds the
-  focus (a search that follows typing, a filter being set) carries on with
-  its own page: the window stays where it stands and the focus where it is.
+- **A form at work is no arrival.** A form that navigates for what was just
+  entered or chosen in it, or while it holds the focus (a search that follows
+  typing, a filter being set), carries on with its own page: the window stays where it stands and the focus where it is.
   Name a place in its `action` (`/list#results`) to move the window there.
 - **A page that goes on by itself is left by nobody.** A navigation nobody did
   anything for, from a form that came into view (`data-hemx-revealed`) or that
@@ -613,6 +613,37 @@ and for HTML and effect answers alike.
 no `input` or `change` event (which would start input-triggered actions). To
 fill a field from the server, render it: put the field's slot with the value
 as its default, and with none to empty it again.
+
+## What a person opened
+
+
+Whether a `<details>` or `<dialog>` is open belongs to the person, as what a field
+holds does. An update of the content around it, such as a stream or a longer list,
+leaves it as they left it. The server's markup decides again when
+
+- **it changes**: `open` appears or goes compared with what the server rendered last;
+- **another page arrives**: a menu does not stay open over the page it led to. Only
+  a form that navigates for what was just entered or chosen in it, such as a filter
+  in a fold, goes on with the folds as they are;
+- **the person pressed something in it** and the answer renders it: a question is
+  settled, a form is sent. Only the nearest fold or dialog around the press is
+  meant, and its own `<summary>` is no such press. Render `open` to keep it, for example beside a problem:
+
+```html
+<details +open="self.problem.is_some()">
+  <summary>Rename</summary>
+  <form method="post" action="/rename" data-hemx-form="rename" data-hemx-handle="rename">…</form>
+</details>
+```
+
+A dialog is closed with its own `close()`, so a modal one gives the page back and
+the focus returns to where it was.
+
+A fold without an `id` corresponds by position. It is closed when everything its
+forms and triggers would send becomes something else (another `action`, other hidden
+fields), so an open question about one item does not become the question about
+another. Give items that come, go or change places a `data-hemx-key` or an `id`:
+only then does what a person opened go along with its item.
 
 ## Working on the runtime
 

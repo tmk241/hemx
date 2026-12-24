@@ -1,10 +1,10 @@
 // Partial navigation: fetch a page into its root, make its history entry, and
 // arrive as a loaded page does.
+import { arrive } from "./arrival.js";
 import { goOnAfterAll } from "./by-itself.js";
-import { dom } from "./dom.js";
 import { httpError, nameOf, ReportedError, UnmatchedPage } from "./errors.js";
 import { emit, reportError, tellApplied } from "./events.js";
-import { formOwner } from "./form-data.js";
+import { foldAround } from "./folds.js";
 import {
   followWindow,
   makeEntry,
@@ -16,7 +16,7 @@ import {
 import { aborted, activeRequests, pageLifetime } from "./lifetime.js";
 import { beginPending } from "./pending.js";
 import { forgetRecovery } from "./recovery.js";
-import { rootOf, select } from "./resources.js";
+import { rootOf } from "./resources.js";
 import { applyResponse, discard, requireCurrentBuild } from "./responses.js";
 
 /** @typedef {import("./answering.js").Answer} Answer */
@@ -29,9 +29,12 @@ import { applyResponse, discard, requireCurrentBuild } from "./responses.js";
  */
 
 /**
- * `asked` names the link or form that started the navigation, if one did.
+ * `asked` names the link or form that started the navigation, if one did; `fold`
+ * is the fold around what a person pressed where this page is the answer to that, as
+ * by a Visit.
  *
- * @typedef {{ mode: Mode, settle?: () => void, signal?: AbortSignal, asked?: Answer }} Wish
+ * @typedef {{ mode: Mode, settle?: () => void, signal?: AbortSignal, asked?: Answer,
+ *   fold?: Element | null }} Wish
  */
 
 /**
@@ -151,60 +154,6 @@ function loadNatively(url, mode) {
   }
 }
 
-/**
- * Whether a navigation only carries on what its own form is being used for:
- * a search that follows what is typed, a filter being set. The form holds
- * the focus and stays, so this is no arrival: the window and the focus stay
- * with the person at work in it.
- *
- * @param {Answer | undefined} asked
- */
-function continuesOwnForm(asked) {
-  const form = asked?.request?.el;
-  return Boolean(form && dom.isConnected(form) && formOwner(document.activeElement) === form);
-}
-
-/**
- * A page that arrives by navigation gives the focus to its first autofocus
- * element that takes it, as a loaded page does; browsers honour the attribute
- * only while a document loads.
- *
- * @param {Element} root
- */
-function focusArrival(root) {
-  for (const field of select(root, "[autofocus]").filter(dom.canFocus)) {
-    dom.focus(field);
-    if (document.activeElement === field) {
-      return;
-    }
-  }
-}
-
-/**
- * Another page arrives as a loaded page does: from its top, then at the place
- * its URL names or with the focus where it asks for it. The page already shown
- * stays as it stands.
- *
- * @param {Visit} visit
- * @param {string} page
- */
-function arrive({ root, url, wish, another }, page) {
-  const arrives = another && !continuesOwnForm(wish.asked);
-  if (arrives) {
-    scrollWindow([0, 0]);
-  }
-  if (url.href !== page) {
-    // Only the browser's own fragment navigation scrolls to the place, sets
-    // :target and the focus starting point, and fires hashchange. It makes
-    // this entry's state null, so the entry is marked again.
-    const { state } = history;
-    location.replace(url.href);
-    history.replaceState(state, "");
-  } else if (arrives) {
-    focusArrival(root);
-  }
-}
-
 /** @param {Visit} visit */
 function land(visit) {
   const { root, url, wish } = visit;
@@ -276,7 +225,7 @@ async function showPage(visit) {
   // goes on by itself, such as a list growing at its end, is left by nobody.
   visit.another = mode !== "refresh" && !asked?.byItself && pageOf(url) !== shown.page;
   // applyResponse checks the signal again after reading the body.
-  const answer = { ...asked, navigation: visit.another };
+  const answer = { fold: wish.fold ?? null, ...asked, navigation: visit.another };
   const result = await applyResponse(response, root, { settle, signal, answer });
   if (result === true) {
     land(visit);
@@ -370,7 +319,11 @@ export async function navigate(anchor, mode) {
   }
   const settle = beginPending(anchor, root);
   try {
-    await navigateUrl(anchor.href, root, { mode, settle, asked: { source: anchor } });
+    await navigateUrl(anchor.href, root, {
+      mode,
+      settle,
+      asked: { source: anchor, fold: foldAround(anchor) },
+    });
   } finally {
     settle();
   }

@@ -1,6 +1,7 @@
 import { observeAnswerCases } from "./answers-probe.js";
 import { observeArrivalCases } from "./arrival-probe.js";
 import { observeErrors } from "./errors-probe.js";
+import { observeFoldCases } from "./folds-probe.js";
 import { observeFormAdmission } from "./forms-probe.js";
 import { observeLedger } from "./ledger-probe.js";
 import { observeLifecycleCases } from "./lifecycle-probe.js";
@@ -1487,6 +1488,7 @@ const HANDLE = /^\d+$/u;
     await observeReviewCases(helpers);
     await observePageCases(helpers);
     await observeArrivalCases(helpers);
+    await observeFoldCases(helpers);
     await observeAnswerCases(helpers);
   } catch (error) {
     results.fatal = String(error);

@@ -121,14 +121,24 @@ them, rebuild templates, server and runtime together.
 ```toml
 [dependencies]
 hemplate = "0.7.0"
-hemx = "0.11.3"
-hemx-axum = "0.11.3"
+hemx = "0.11.4"
+hemx-axum = "0.11.4"
 
 [build-dependencies]
-hemx-build = "0.11.3"
+hemx-build = "0.11.4"
 ```
 
 ## Changes in 0.11
+
+0.11.4 leaves open what a person opened:
+
+- an update no longer closes a `<details>` or `<dialog>` that a person opened, nor
+  opens one they closed. The server's markup decides when it changes, when another
+  page arrives, and in the answer to something pressed inside;
+- a modal `<dialog>` that an update closes gives the page back. Before, it went out
+  of sight and the page could no longer be used;
+- a form that navigates for a value just chosen keeps the window where it stands also
+  in Safari, which gives a pressed checkbox no focus.
 
 0.11.3 repairs lists that go on by themselves, a boosted GET form with
 `data-hemx-revealed` and `data-hemx-history="replace"`:

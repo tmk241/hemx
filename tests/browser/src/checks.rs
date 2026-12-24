@@ -799,6 +799,9 @@ pub fn assert_report(report: &Value, origin: &str) {
     check_group("how a page arrives", &mut failures, || {
         crate::arrival_checks::assert_arrival(report, &mut checked);
     });
+    check_group("folds and dialogs", &mut failures, || {
+        crate::fold_checks::assert_folds(report, &mut checked);
+    });
     check_group("what an answer shows", &mut failures, || {
         crate::answer_checks::assert_answers(report, &mut checked);
     });

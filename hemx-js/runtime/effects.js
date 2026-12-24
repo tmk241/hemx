@@ -211,7 +211,7 @@ function applyOp(root, op) {
       break;
     case "visit":
       // Navigation reports its own failures; the batch does not wait for it.
-      navigateUrl(op.url, root, { mode: op.history });
+      navigateUrl(op.url, root, { mode: op.history, fold: answering?.fold ?? null });
       break;
     default:
       emit(root, op.event, op.payload);

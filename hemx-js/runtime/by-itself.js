@@ -1,14 +1,12 @@
 // What a page does by itself, without anybody pressing anything: a trigger that
 // came into view, a poll that was due. It goes on with the page shown, so it must
 // not get in the way of a person who is leaving that page.
+import { goesByItself } from "./asking.js";
 import { formOwner } from "./form-data.js";
 import { isNavigating, staysHere } from "./navigation.js";
 import { activeRoot, isLive } from "./roots.js";
 import { nativeSubmission } from "./submissions.js";
 import { bindRevealed, forgetRevealed } from "./triggers.js";
-
-/** @param {string} eventName */
-export const goesByItself = (eventName) => eventName === "revealed" || eventName === "every";
 
 /**
  * Whether sending now would take a person back from where they are going: a

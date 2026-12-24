@@ -3,6 +3,7 @@ import { withAnswer } from "./answering.js";
 import { dom } from "./dom.js";
 import { applyBatch } from "./effects.js";
 import { tellApplied } from "./events.js";
+import { rememberFolds } from "./folds.js";
 import { leaveEntry, markOf, pageOf, rootFromLocator } from "./history.js";
 import { bindRoots, observeRoots, rebindRevealed } from "./lifecycle.js";
 import { navigateUrl, shown } from "./navigation.js";
@@ -13,6 +14,7 @@ import { bindSubmissions } from "./submissions.js";
 import { ABI_VERSION, decodeBatch } from "./wire.js";
 
 function start() {
+  rememberFolds(document);
   bindSubmissions();
   bindRoots();
   observeRoots();

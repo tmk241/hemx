@@ -1,18 +1,10 @@
 // One request per submission: its policy, deadline, pending state and resend.
 import { answering } from "./answering.js";
-import { goesByItself, goesOnLater, wouldTakeBack } from "./by-itself.js";
-import { requestTimeout } from "./durations.js";
+import { prepare } from "./asking.js";
+import { goesOnLater, wouldTakeBack } from "./by-itself.js";
 import { HemxError, nameOf, ReportedError } from "./errors.js";
 import { clearError, reportError, tellApplied } from "./events.js";
-import {
-  addRequestFields,
-  captureForm,
-  formOwner,
-  historyFor,
-  isConfirmed,
-  requestPolicy,
-  urlEncoded,
-} from "./form-data.js";
+import { formOwner, isConfirmed, requestPolicy } from "./form-data.js";
 import { aborted, activeRequests, pageLifetime } from "./lifetime.js";
 import { navigateUrl } from "./navigation.js";
 import { beginPending } from "./pending.js";
@@ -20,21 +12,11 @@ import { rootOf } from "./resources.js";
 import { applyResponse, discard, requireCurrentBuild, requireSuccess } from "./responses.js";
 import { activeRoot, isBuilt, isLive } from "./roots.js";
 import { cancelScheduledWhere } from "./scheduling.js";
-import { MULTIPART, nativeSubmission } from "./submissions.js";
-import { randomToken } from "./tokens.js";
 
 /** @typedef {import("./answering.js").ActionRequest} ActionRequest */
 /** @typedef {import("./answering.js").Answer} Answer */
 /** @typedef {import("./scheduling.js").Cause} Cause */
-
-/**
- * Everything one submission sends, fixed when it was made.
- *
- * @typedef {{ el: Element, owner: Element, target: Element, request: ActionRequest,
- *   lifetime: number, latest: boolean, timeoutMs: number, url: string,
- *   init: RequestInit, token: string | null, history: "push" | "replace" | null,
- *   answer: Answer }} Submitted
- */
+/** @typedef {import("./asking.js").Submitted} Submitted */
 
 /**
  * The running request of a form or trigger.
@@ -71,60 +53,6 @@ function ledgerKey(url) {
   const parsed = new URL(url, location.href);
   parsed.hash = "";
   return parsed.href;
-}
-
-/**
- * @param {Element} el
- * @param {Cause} cause
- * @param {{ target: Element, owner: Element, request: ActionRequest, latest: boolean }} admitted
- * @returns {Submitted}
- */
-function prepare(el, { eventName, source = el, capture }, { target, owner, request, latest }) {
-  // Capture policy and successful controls once, at submission, also for
-  // queued work and before replacing an active request.
-  const timeoutMs = requestTimeout(target);
-  const form = capture ? capture.form : formOwner(el);
-  const captured = capture ?? (form && captureForm(form, source));
-  const data = captured?.data ?? new FormData();
-  const submission = captured?.submission ?? nativeSubmission(null, source);
-  addRequestFields(data, { el, eventName, source, form });
-  const url = new URL(submission.action, location.href);
-  const { method } = submission;
-  /** @type {Record<string, string>} */
-  const headers = { "X-HEMX-Partial": "1", accept: "application/hemx, text/html" };
-  /** @type {RequestInit} */
-  const init = { method, headers, credentials: "same-origin" };
-  if (method === "GET") {
-    url.search = urlEncoded(data).toString();
-  } else if (submission.enctype === MULTIPART) {
-    init.body = data;
-  } else {
-    init.body = urlEncoded(data);
-    headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
-  }
-  const token = method === "POST" ? randomToken() : null;
-  if (token) {
-    headers["X-Hemx-Token"] = token;
-  }
-  const history = method === "GET" && form ? historyFor(form, source) : null;
-  const byItself = goesByItself(eventName);
-  const revealed = eventName === "revealed" ? el : null;
-  const answer = { source: target, sent: captured?.sent ?? null, request, byItself, revealed };
-  const { href } = url;
-  return {
-    el,
-    owner,
-    target,
-    request,
-    lifetime: pageLifetime,
-    latest,
-    timeoutMs,
-    url: href,
-    init,
-    token,
-    history,
-    answer,
-  };
 }
 
 /** @param {Submitted} submitted */

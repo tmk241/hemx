@@ -4,6 +4,7 @@
 // server defaults and browser-owned control state.
 import { ROOT } from "./attributes.js";
 import { dom } from "./dom.js";
+import { isFold, planFolds } from "./folds.js";
 import { planControls } from "./morph-controls.js";
 import { correspond } from "./morph-match.js";
 import { planMoves } from "./morph-moves.js";
@@ -74,7 +75,7 @@ function writeNodes({ next }) {
         dom.setNodeValue(live, dom.nodeValue(node));
       }
     } else if (match && dom.element(live)) {
-      copyAttributes(live, node);
+      copyAttributes(live, node, isFold(live) ? "open" : null);
       updatePendingAttributes(live, node);
     }
   }
@@ -130,6 +131,7 @@ function plan(target, box, whole) {
   };
   const records = whole ? next.all : [holder, ...next.all];
   const controls = planControls(records, next, (node) => grouped.has(node));
+  const folds = planFolds(next.all);
   const radios = [...planRadios(update), ...planTemplateRadios(update)];
   for (const { token } of radios.flatMap((group) => group.radios)) {
     grouped.add(token);
@@ -140,7 +142,7 @@ function plan(target, box, whole) {
     // In element mode the region is one host, not all children of its parent.
     // Its preceding/following siblings are neither indexed nor pruned.
     prune(host, next.roots, whole ? oldNodes : dom.childNodes(host));
-    for (const finish of controls) {
+    for (const finish of [...controls, ...folds]) {
       finish();
     }
     finishRadios(radios);

@@ -521,6 +521,27 @@ pub fn cases() -> Value {
         ),
     );
     wires.insert(
+        "visit-frame",
+        wire(vec![hemx::replace("/frame")], BuildFingerprint(0)),
+    );
+    for (name, text) in [("fold-rows-one", "one"), ("fold-rows-two", "two")] {
+        let row = |id: &str, open: &str| {
+            (
+                id.to_owned(),
+                format!("<li><details id=\"{id}\"{open}><summary>{id}</summary><p>{text}</p></details></li>"),
+            )
+        };
+        let rows = [row("closed", ""), row("opened", " open")];
+        let order: Vec<_> = rows.iter().map(|(key, _)| key.clone()).collect();
+        let rows = rows.map(|(key, markup)| (key, html(&markup))).to_vec();
+        let effect = Effect::Rows {
+            target: target(1),
+            order,
+            rows,
+        };
+        wires.insert(name, wire(vec![effect], BuildFingerprint(0)));
+    }
+    wires.insert(
         "visit-same-build",
         wire(vec![hemx::replace("/effects-visit")], BuildFingerprint(0)),
     );

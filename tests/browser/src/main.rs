@@ -2,6 +2,7 @@ mod answer_checks;
 mod arrival_checks;
 mod checks;
 mod errors;
+mod fold_checks;
 mod form_checks;
 mod ledger;
 mod lifecycle_checks;
@@ -85,6 +86,7 @@ fn probe_scripts() -> Router<Arc<Probe>> {
         "answers-probe.js",
         "arrival-probe.js",
         "errors-probe.js",
+        "folds-probe.js",
         "forms-probe.js",
         "ledger-probe.js",
         "lifecycle-probe.js",

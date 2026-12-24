@@ -2,6 +2,7 @@
 // cannot make is found before anything changed.
 import { goingOn, leavingPage } from "./answering.js";
 import { dom } from "./dom.js";
+import { rememberFolds } from "./folds.js";
 import { content, fail, is } from "./morph-tree.js";
 
 /** @typedef {import("./morph-tree.js").TreeRecord} TreeRecord */
@@ -68,6 +69,7 @@ export function moveNode(parent, node, reference) {
  * @param {Node | null} reference
  */
 function insertNew(parent, node, reference) {
+  rememberFolds(node);
   const own = dom.has(node, "autofocus") ? [/** @type {Element} */ (node)] : [];
   const fields = goingOn() ? [...own, ...dom.query(node, "[autofocus]")] : [];
   for (const field of fields) {

@@ -17,10 +17,12 @@
  * is a navigation to another page (absent when it is no navigation at all), and
  * whether the asking element has left the page meanwhile. `byItself` says that
  * nobody did anything for it: its trigger came into view (`revealed`) or its poll was due.
+ * `atWork` says that something was just entered or chosen in the asking form, and
+ * `fold` is the <details> or <dialog> around what a person pressed for it.
  *
  * @typedef {{ source?: Element, sent?: Map<Element, ControlState> | null,
  *   request?: ActionRequest, navigation?: boolean, gone?: boolean, byItself?: boolean,
- *   revealed?: Element | null }} Answer
+ *   revealed?: Element | null, atWork?: boolean, fold?: Element | null }} Answer
  */
 
 /**
@@ -54,6 +56,12 @@ export const submitted = (control) => answering?.sent?.get(/** @type {Element} *
 
 /** Whether what is being replaced belongs to a page that is being left. */
 export const leavingPage = () => Boolean(answering?.navigation);
+
+/**
+ * Whether another page arrives, as a loaded one does: not where a form at work, such
+ * as a search that follows typing, only goes on.
+ */
+export const arriving = () => leavingPage() && !answering?.atWork;
 
 /** Whether what is applied is the page shown going on by itself. */
 export const goingOn = () => answering?.navigation !== undefined && answering.byItself === true;

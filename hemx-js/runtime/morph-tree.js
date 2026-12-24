@@ -1,6 +1,7 @@
 // The two trees of a morph: how nodes are read, and what identifies them.
 import { ISLAND, KEY, RESOURCE, ROOT } from "./attributes.js";
 import { dom } from "./dom.js";
+import { rememberFolds } from "./folds.js";
 import { isBoundary } from "./resources.js";
 
 export const HTML = "http://www.w3.org/1999/xhtml";
@@ -51,9 +52,10 @@ export function inertDocument(context) {
 /**
  * @param {Element} target
  * @param {Element} source
+ * @param {string | null} [except] an attribute that is settled elsewhere
  */
-export function copyAttributes(target, source) {
-  const wanted = dom.attributes(source);
+export function copyAttributes(target, source, except = null) {
+  const wanted = dom.attributes(source).filter(({ localName }) => localName !== except);
   /**
    * @param {Attr} one
    * @param {Attr} other
@@ -61,7 +63,7 @@ export function copyAttributes(target, source) {
   const isSame = (one, other) =>
     one.namespaceURI === other.namespaceURI && one.localName === other.localName;
   for (const attr of dom.attributes(target)) {
-    if (!wanted.some((next) => isSame(next, attr))) {
+    if (attr.localName !== except && !wanted.some((next) => isSame(next, attr))) {
       dom.removeAttributeNS(target, attr.namespaceURI, attr.localName);
     }
   }
@@ -95,6 +97,7 @@ export function parseNodes(context, html) {
   const nodes = contents(parseBox(context, html));
   for (const node of nodes) {
     dom.remove(node);
+    rememberFolds(node);
   }
   return nodes;
 }
@@ -205,7 +208,16 @@ export function indexTree(nodes, transparentRoot) {
     const ids = identitiesOf(node, own, scope);
     const opaque = isBoundary(node) && node !== transparentRoot;
     /** @type {TreeRecord} */
-    const record = { node, ids, own, scope, children: [], opaque, match: null, live: null };
+    const record = {
+      node,
+      ids,
+      own,
+      scope,
+      children: [],
+      opaque,
+      match: null,
+      live: null,
+    };
     addToIndex(tree, record);
     if (!opaque) {
       const inside = own ? [...scope, own] : scope;

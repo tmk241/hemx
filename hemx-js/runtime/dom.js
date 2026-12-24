@@ -197,6 +197,7 @@ export const dom = {
   removeAttributeNS: method(Element.prototype.removeAttributeNS),
   replaceWith: method(Element.prototype.replaceWith),
   scrollIntoView: method(Element.prototype.scrollIntoView),
+  closeDialog: method(HTMLDialogElement.prototype.close),
   clone: method(Node.prototype.cloneNode),
   getRootNode: method(Node.prototype.getRootNode),
   dispatch: method(EventTarget.prototype.dispatchEvent),
