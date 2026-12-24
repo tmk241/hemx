@@ -57,6 +57,83 @@ pub fn assert_pages(report: &Value, checked: &mut BTreeSet<String>) {
     assert_eq!(observed["busy"], 0);
     assert_eq!(observed["diagnostics"], json!([]));
 
+    let observed = case(report, checked, "reveal-keeps-requests");
+    assert_eq!(
+        observed,
+        &json!({"aborted": false, "kept": "yes", "diagnostics": []}),
+        "a list that goes on by itself leaves no page, so no request ends"
+    );
+    let meanwhile = json!({"asked": ["/film"], "aborted": false});
+    let observed = case(report, checked, "reveal-waits-arrived");
+    assert_eq!(
+        observed,
+        &json!({"meanwhile": meanwhile, "asked": ["/film"], "path": "/film", "film": true}),
+        "the link a person pressed is followed, and the list left behind asks for nothing"
+    );
+    let observed = case(report, checked, "reveal-waits-failed");
+    assert_eq!(
+        observed,
+        &json!({"meanwhile": meanwhile, "asked": ["/film", "/list?page=2"], "path": "/frame", "film": false}),
+        "a page that did not come leaves the list, which then goes on"
+    );
+
+    let observed = case(report, checked, "reveal-same-form");
+    assert_eq!(
+        observed,
+        &json!({"asked": ["/film", "/film/cast?page=2"], "path": "/film"}),
+        "what waited on the page left is not sent for the page that came"
+    );
+    let observed = case(report, checked, "reveal-two-waiting");
+    assert_eq!(
+        observed,
+        &json!({"first": {"count": 2, "aborted": false}, "asked": ["/film", "/a?page=2", "/b?page=2"],
+            "aborted": [false, false, false]}),
+        "two lists that waited do not cancel each other"
+    );
+    let observed = case(report, checked, "reveal-given-up");
+    assert_eq!(
+        observed,
+        &json!({"meanwhile": ["/list?page=2", "/film"], "asked": ["/list?page=2", "/film", "/list?page=2"],
+            "path": "/frame"}),
+        "a list given up for a page that did not come goes on after all"
+    );
+    let observed = case(report, checked, "reveal-given-up-button");
+    assert_eq!(observed, &json!(["/list?page=2", "/film", "/list?page=2"]));
+    let observed = case(report, checked, "reveal-place");
+    assert_eq!(observed, &json!(false));
+    let observed = case(report, checked, "reveal-visit");
+    assert_eq!(
+        observed,
+        &json!(["/list?page=2", "/effects-visit"]),
+        "what the server does starts no circle"
+    );
+    let observed = case(report, checked, "reveal-hidden");
+    assert_eq!(
+        observed,
+        &json!({"asked": ["/film"], "aborted": true}),
+        "what waited does not start from a page that is hidden"
+    );
+    let observed = case(report, checked, "reveal-fails");
+    assert_eq!(
+        observed,
+        &json!({"unloading": false, "text": "list", "asked": ["/list?page=2"],
+            "diagnostics": ["Error: HTTP 502"]}),
+        "a part that failed throws nobody off the page"
+    );
+    let observed = case(report, checked, "poll-waits");
+    assert_eq!(
+        observed,
+        &json!({"asked": ["/poll?page=2", "/film"], "aborted": false}),
+        "a poll does not take back where a person is going"
+    );
+
+    let observed = case(report, checked, "reveal-again");
+    assert_eq!(
+        observed,
+        &json!({"kept": true, "superseded": true, "asked": ["/list?q=a", "/search?q=ab", "/list?q=ab"], "diagnostics": []}),
+        "a page sends for what it shows, whatever its elements did before"
+    );
+
     let observed = case(report, checked, "error-source");
     assert_eq!(
         observed,
@@ -80,9 +157,9 @@ pub fn assert_pages(report: &Value, checked: &mut BTreeSet<String>) {
     );
     let observed = case(report, checked, "control-server");
     assert_eq!(
-        (&observed["q"], &observed["note"]),
-        (&json!("AB"), &json!("N1")),
-        "a value the server renders differently from what was sent is the server's"
+        (&observed["q"], &observed["note"], &observed["caret"]),
+        (&json!("AB"), &json!("N1"), &json!(2)),
+        "a value the server renders differently from what was sent is the server's, caret at its end"
     );
     assert_eq!(observed["diagnostics"], json!([]));
 

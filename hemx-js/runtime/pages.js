@@ -1,4 +1,5 @@
 // Applying an HTML answer: the whole root, or the parts it holds.
+import { leavingPage } from "./answering.js";
 import { BUILD, COLLECTION, RESOURCE, ROOT } from "./attributes.js";
 import { dom } from "./dom.js";
 import { HemxError, matching } from "./errors.js";
@@ -17,6 +18,7 @@ import {
 import { closestRootAncestor, inLooseResource, insideResource } from "./roots.js";
 import { forgetAllOrders } from "./row-order.js";
 import { followStreamAgain } from "./streams.js";
+import { revealAgain } from "./triggers.js";
 
 /** @typedef {import("./hemx.d.ts").ResourceRef} ResourceRef */
 /** @typedef {{ target: Element, source: Element }} Update */
@@ -127,7 +129,10 @@ function applyUpdates(root, updates, isReplaced) {
   endRequests((el) => rootOf(el) === root && isReplaced(el));
   matching(() => {
     for (const { target, source } of updates) {
-      morphElement(target, source);
+      const shown = morphElement(target, source);
+      if (leavingPage()) {
+        revealAgain(shown);
+      }
     }
   });
   endRequests((el) => !dom.isConnected(el));

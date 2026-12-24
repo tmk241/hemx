@@ -157,7 +157,10 @@ async fn main() -> Result<(), Error> {
             .await
     });
     println!("{}", json!({"phase": "ready", "url": format!("{origin}/")}));
-    let received = receive_report(start_receiver, report_receiver, Duration::from_secs(60)).await;
+    // The suite itself waits for deadlines and quiet windows; a loaded machine
+    // or a slow engine takes about a minute for all of it.
+    let limit = Duration::from_secs(150);
+    let received = receive_report(start_receiver, report_receiver, limit).await;
     streams.shutdown();
     let _ = stop_sender.send(());
     server.await??;

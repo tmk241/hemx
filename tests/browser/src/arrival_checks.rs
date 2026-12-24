@@ -34,6 +34,14 @@ pub fn assert_arrival(report: &Value, checked: &mut BTreeSet<String>) {
     );
     assert_eq!(observed["diagnostics"], json!([]));
 
+    let observed = case(report, checked, "arrival-revealed");
+    assert_eq!(
+        observed,
+        &json!({"stays": true, "focused": "body", "marked": true, "search": "?page=2", "entries": 0,
+            "diagnostics": []}),
+        "a page nobody asked for by hand leaves the window and the focus where they are"
+    );
+
     let observed = case(report, checked, "arrival-autofocus");
     assert_eq!(
         observed,

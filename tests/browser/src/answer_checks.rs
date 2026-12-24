@@ -68,7 +68,7 @@ pub fn assert_answers(report: &Value, checked: &mut BTreeSet<String>) {
     assert_eq!(
         observed,
         &json!({"seen": [failure("HEMX_REQUEST_FAILED",
-            "Error: hemx refetch brought no page this root can show", Value::Null, Value::Null, Value::Null)],
+            "Error: hemx fetched no page this root can show", Value::Null, Value::Null, Value::Null)],
             "unloading": false, "keys": ["Z"]}),
         "nor does it reload what it cannot show"
     );

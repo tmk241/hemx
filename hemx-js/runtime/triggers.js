@@ -75,6 +75,16 @@ export function stopRevealed(el) {
 /** @param {Element} el */
 export const forgetRevealed = (el) => revealed.delete(el);
 
+/**
+ * Another page sends for what it shows, as a loaded one does, whatever the
+ * elements that a morph kept for it had sent before.
+ *
+ * @param {Element} part
+ */
+export function revealAgain(part) {
+  select(part, "[data-hemx-revealed]").forEach(forgetRevealed);
+}
+
 /** @param {Element} el */
 function revealedMargin(el) {
   const ahead = Number(dom.attr(el, "data-hemx-revealed-ahead"));

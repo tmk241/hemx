@@ -1,10 +1,18 @@
 // One request per submission: its policy, deadline, pending state and resend.
 import { answering } from "./answering.js";
-import { dom } from "./dom.js";
+import { goesByItself, goesOnLater, wouldTakeBack } from "./by-itself.js";
 import { requestTimeout } from "./durations.js";
 import { HemxError, nameOf, ReportedError } from "./errors.js";
 import { clearError, reportError, tellApplied } from "./events.js";
-import { addRequestFields, captureForm, formOwner, historyFor, urlEncoded } from "./form-data.js";
+import {
+  addRequestFields,
+  captureForm,
+  formOwner,
+  historyFor,
+  isConfirmed,
+  requestPolicy,
+  urlEncoded,
+} from "./form-data.js";
 import { aborted, activeRequests, pageLifetime } from "./lifetime.js";
 import { navigateUrl } from "./navigation.js";
 import { beginPending } from "./pending.js";
@@ -58,21 +66,6 @@ const actions = new Set();
  */
 const ledgerActions = new Set();
 
-/**
- * @param {Element} el
- * @param {string} eventName
- */
-function requestPolicy(el, eventName) {
-  const declared = dom.attr(el, "data-hemx-policy");
-  if (declared && ["latest", "queue", "drop", "parallel"].includes(declared)) {
-    return declared;
-  }
-  if (dom.has(el, "data-hemx-debounce") || eventName === "input") {
-    return "latest";
-  }
-  return el instanceof HTMLFormElement ? "drop" : "parallel";
-}
-
 /** @param {string} url */
 function ledgerKey(url) {
   const parsed = new URL(url, location.href);
@@ -114,7 +107,9 @@ function prepare(el, { eventName, source = el, capture }, { target, owner, reque
     headers["X-Hemx-Token"] = token;
   }
   const history = method === "GET" && form ? historyFor(form, source) : null;
-  const answer = { source: target, sent: captured?.sent ?? null, request };
+  const byItself = goesByItself(eventName);
+  const revealed = eventName === "revealed" ? el : null;
+  const answer = { source: target, sent: captured?.sent ?? null, request, byItself, revealed };
   const { href } = url;
   return {
     el,
@@ -290,24 +285,25 @@ async function runAfter(target, before, run) {
   await queued;
 }
 
-/** @param {Element} el */
-function isConfirmed(el) {
-  const question = dom.attr(el, "data-hemx-confirm");
-  // biome-ignore lint/suspicious/noAlert: data-hemx-confirm is the browser's own question.
-  return !question || window.confirm(question);
-}
-
 /**
  * @param {Element} el
  * @param {Cause} cause
  * @param {{ target: Element, owner: Element, request: ActionRequest }} admitted
  */
 async function submit(el, cause, admitted) {
+  const { target, owner } = admitted;
+  const { eventName } = cause;
   if (!isConfirmed(el)) {
     return;
   }
-  const { target } = admitted;
-  const policy = requestPolicy(target, cause.eventName);
+  // Only here may anything wait: a submission is serialized as it is made. Of
+  // several that waited one goes first, so the others look again.
+  while (wouldTakeBack(el, eventName, owner)) {
+    if (!(await goesOnLater(el, eventName, owner))) {
+      return;
+    }
+  }
+  const policy = requestPolicy(target, eventName);
   const active = pending.get(target);
   const before = queues.get(target) ?? active?.done;
   if (before && policy === "drop") {

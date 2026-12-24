@@ -1,6 +1,6 @@
 // Where nodes go: planned on a model of the trees first, so a move the browser
 // cannot make is found before anything changed.
-import { leavingPage } from "./answering.js";
+import { goingOn, leavingPage } from "./answering.js";
 import { dom } from "./dom.js";
 import { content, fail, is } from "./morph-tree.js";
 
@@ -56,6 +56,27 @@ export function moveNode(parent, node, reference) {
     );
   }
   dom.relocate(parent, node, reference);
+}
+
+/**
+ * Put a new node in. A browser focuses a field that comes in with `autofocus`,
+ * and scrolls to it, once it next draws the page; it looks for the attribute only
+ * as the field comes in. Where nobody arrives, the field gets it a moment later.
+ *
+ * @param {Node} parent
+ * @param {Node} node
+ * @param {Node | null} reference
+ */
+function insertNew(parent, node, reference) {
+  const own = dom.has(node, "autofocus") ? [/** @type {Element} */ (node)] : [];
+  const fields = goingOn() ? [...own, ...dom.query(node, "[autofocus]")] : [];
+  for (const field of fields) {
+    dom.removeAttribute(field, "autofocus");
+  }
+  moveNode(parent, node, reference);
+  for (const field of fields) {
+    dom.setAttribute(field, "autofocus", "");
+  }
 }
 
 /** The host whose children are planned; it may be the document itself. */
@@ -201,9 +222,10 @@ export function planMoves(update, oldNodes) {
     );
   return () => {
     for (const { parent, record, reference } of plan.moves) {
+      const put = record.live ? moveNode : insertNew;
       record.live ??= dom.clone(record.node, record.opaque);
       const container = parent === HOST ? host : content(liveNode(/** @type {Token} */ (parent)));
-      moveNode(container, record.live, reference && liveNode(reference));
+      put(container, record.live, reference && liveNode(reference));
     }
   };
 }

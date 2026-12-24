@@ -159,3 +159,24 @@ export function leaveEntry() {
   }
   standing = null;
 }
+
+/**
+ * The entry is made for the page; its fragment follows natively afterwards.
+ *
+ * @param {string} page
+ * @param {Element} root
+ * @param {import("./navigation.js").Mode} mode
+ */
+export function makeEntry(page, root, mode) {
+  if (mode === "push") {
+    // The entry being left must be able to return to this root as well, and
+    // to where its window stands now.
+    history.replaceState(markedState(history.state, root), "");
+    standOnEntry();
+    leaveEntry();
+    history.pushState(markedState(null, root), "", page);
+  } else if (mode === "replace") {
+    const state = markedState(history.state, root) ?? markedState(null, root);
+    history.replaceState(state, "", page);
+  }
+}

@@ -521,6 +521,10 @@ pub fn cases() -> Value {
         ),
     );
     wires.insert(
+        "visit-same-build",
+        wire(vec![hemx::replace("/effects-visit")], BuildFingerprint(0)),
+    );
+    wires.insert(
         "missing-then-text",
         wire(
             vec![

@@ -3,7 +3,7 @@ import { ACTION, KEY } from "./attributes.js";
 import { dom } from "./dom.js";
 import { boosted, dragKeys, handlesEvent, historyFor, pressPlace } from "./form-data.js";
 import { pageOf } from "./history.js";
-import { isNavigating, navigate, supersedeNavigation } from "./navigation.js";
+import { isGoingOn, isNavigating, navigate, supersedeNavigation } from "./navigation.js";
 import { rootOf } from "./resources.js";
 import { closestInRoot, isBuilt, isLive } from "./roots.js";
 import { schedule } from "./scheduling.js";
@@ -93,7 +93,7 @@ function follow(event, root, anchor) {
   if (pageOf(new URL(anchor.href)) === pageOf(location) && anchor.href.includes("#")) {
     // The latest navigation wins here too: one still on its way to another
     // page must not arrive after this choice.
-    if (isNavigating(root)) {
+    if (isNavigating(root) && !isGoingOn(root)) {
       supersedeNavigation(root);
     }
     return;

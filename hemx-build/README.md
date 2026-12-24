@@ -138,6 +138,15 @@ roles is an error, rather than an implicit upgrade. Repeated collection instance
 may live under separate roots; the browser runtime validates destination
 uniqueness within the owning root.
 
+**Resource names are no hooks for CSS or scripts.** Lowering replaces them:
+`data-hemx-slot="summary"` and `data-hemx-form="add"` become
+`data-hemx-resource="ID"`, `data-hemx-handle="add"` becomes
+`data-hemx-action="ID"`, and a collection keeps only an empty
+`data-hemx-collection`. A selector such as `[data-hemx-collection="rows"]`
+therefore matches nothing, and no tool says so. Give the element a class for
+styles, and a class, an attribute of your own or a custom element for scripts.
+Tests find it through its generated target (`hemx_test`, `select_target`).
+
 Collection lowering emits `data-hemx-resource="ID" data-hemx-collection=""`.
 The collection marker is retained for runtime validation. A `Rows` declaration
 addresses the collection resource and carries row keys separately; explicit row

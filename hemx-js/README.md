@@ -76,8 +76,9 @@ content of that part.
 
 **The status does not decide.** A page that answers 404 or 503 is shown like any
 other, as the browser would show it: by the root if its build rendered it, by
-the browser if not. Only a refetch that nobody asked for (row recovery) keeps
-the page, and reports a failed status or an answer the root cannot show.
+the browser if not. Only what nobody asked for (row recovery, a poll, a
+list that goes on as it comes into view) keeps the page, and reports a failed
+status or an answer the root cannot show.
 
 `window.hemx.applyHtml(html, root)` and `applyBatch(bytes, root)` require a
 connected `data-hemx-root` element and check batches against its build; there
@@ -131,6 +132,24 @@ document would have done for the window and the focus:
   focus (a search that follows typing, a filter being set) carries on with
   its own page: the window stays where it stands and the focus where it is.
   Name a place in its `action` (`/list#results`) to move the window there.
+- **A page that goes on by itself is left by nobody.** A navigation nobody did
+  anything for, from a form that came into view (`data-hemx-revealed`) or that
+  polls (`data-hemx-every`), leaves the window, the focus and other requests
+  alone. An endless list names the pages it shows in its URL this way:
+
+  ```html
+  <form id="more-3" action="/films" data-hemx-boost
+        data-hemx-history="replace" data-hemx-revealed>
+    <input type="hidden" name="page" value="3">
+    <a href="/films?page=3">More</a>
+  </form>
+  ```
+
+  The answer renders the longer list with the next form in it; its new `id`
+  makes it a new trigger. Such a navigation never cancels one on its way: when
+  someone presses a link just as the list goes on, the link is followed, and
+  the list goes on only if that page does not arrive. An answer that failed is
+  reported and leaves the page as it is; a redirect is followed.
 - **A page being left owes its nodes no state.** Where the browser has no
   `moveBefore` (Safari), an update of the page shown refuses to move a node
   that holds the focus, a selection or playing media. A navigation to another
@@ -502,7 +521,7 @@ when and how; all are checked at build time.
 | `data-hemx-debounce="300ms"` | Send once the events have paused for this long. |
 | `data-hemx-throttle="1s"` | Send at most once per interval. |
 | `data-hemx-every="15s"` | Send repeatedly while the element is in its root. |
-| `data-hemx-revealed` | Send once when the element scrolls into view; `data-hemx-revealed-ahead="2"` starts that many viewport heights early. |
+| `data-hemx-revealed` | Send once per page when the element scrolls into view; `data-hemx-revealed-ahead="2"` starts that many viewport heights early. |
 | `data-hemx-confirm="Delete?"` | Ask with the browser's `confirm` first. |
 | `data-hemx-policy` | What a new request does while one is out: `drop` it (default for forms), `queue` behind it, replace it as the `latest` (default for `input` and debounced triggers), or run in `parallel` (default otherwise). |
 | `data-hemx-timeout` | The client deadline; see below. |
@@ -583,7 +602,10 @@ was entered since is newer:
 Typing `ab`, pausing, and typing `c` while the page for `?q=ab` is on its way
 keeps `abc` and the caret; the default becomes `ab`, and the next request
 sends `abc`. A response that renders something else than was sent (a
-normalised or rejected value) is the server's word and replaces the field.
+normalised or rejected value) is the server's word and replaces the field,
+together with what was typed since; the browser then puts the caret at the end.
+So let the server normalise a value when it is finished (`change`, `submit`), not
+while it is typed. A value that must change with every key is browser code.
 This holds for text inputs, textareas, checkboxes, radio groups and selects,
 and for HTML and effect answers alike.
 

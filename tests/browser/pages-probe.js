@@ -1,7 +1,8 @@
 // Observations only: Rust owns the expected outcomes. These cases follow one
 // page through navigation: places on a page, requests that belong to a page,
 // who an error is for, and what a response may change in a control.
-export async function observePageCases({ observe, root, waitFor, pause }) {
+export async function observePageCases({ observe, root, cases: rust, waitFor, pause }) {
+  const visit = rust.wire["visit-same-build"];
   // Requests are held until the case answers them, in whatever order it likes.
   function hold(w) {
     const calls = [];
@@ -185,6 +186,236 @@ export async function observePageCases({ observe, root, waitFor, pause }) {
           .filter((candidate) => candidate.method === "POST")
           .map((candidate) => candidate.path),
         busy: d.querySelectorAll("[aria-busy]").length,
+        diagnostics: w.observed.diagnostics,
+      };
+    },
+    {
+      beforeRuntime: (w) => {
+        w.calls = hold(w);
+      },
+    },
+  );
+
+  // A list that goes on by itself is still the page the person is on: what they
+  // asked for there goes on too, and a link they pressed is not taken back.
+  const film =
+    '<form id="keep" method="post" action="/keep" data-hemx-action="7" data-hemx-resource="8"><button>Keep</button></form>';
+  const more = (next) =>
+    `<form id="more-${next}" action="/list" data-hemx-boost data-hemx-history="replace" data-hemx-revealed><input type="hidden" name="page" value="${next}">more</form>`;
+  const list = (pages) =>
+    `<div data-hemx-slot="list"><a id="open" href="/film" data-hemx-boost>Film</a>${film}<p id="pages">${pages}</p><p id="kept" data-hemx-resource="6">no</p><div style="height:${3000 * pages}px"></div>${more(pages + 1)}</div>`;
+  const reveal = (w, d) => w.scrollTo(0, d.documentElement.scrollHeight);
+  await observe(
+    "reveal-keeps-requests",
+    root(list(1)),
+    async (w, d) => {
+      const call = (path) => w.calls.find((candidate) => candidate.path === path);
+      d.querySelector("#keep button").click();
+      await waitFor(() => call("/keep"), "the action");
+      reveal(w, d);
+      await waitFor(() => call("/list"), "the next part");
+      call("/list").resolve(answer(w, list(2)));
+      await waitFor(() => d.querySelector("#pages").textContent === "2", "the longer list");
+      const { aborted } = call("/keep").signal;
+      call("/keep").resolve(part(w, '<p id="kept" data-hemx-resource="6">yes</p>'));
+      await pause(100); // Its answer would be applied, or dropped, in this window.
+      return {
+        aborted,
+        kept: d.querySelector("#kept").textContent,
+        diagnostics: w.observed.diagnostics,
+      };
+    },
+    {
+      beforeRuntime: (w) => {
+        w.calls = hold(w);
+      },
+    },
+  );
+  for (const arrives of [true, false]) {
+    await observe(
+      `reveal-waits-${arrives ? "arrived" : "failed"}`,
+      root(list(1)),
+      async (w, d) => {
+        const paths = () => w.calls.map((candidate) => candidate.path + candidate.query);
+        d.querySelector("#open").click();
+        await waitFor(() => w.calls.length === 1, "the pressed link");
+        reveal(w, d);
+        await pause(150); // The list would ask for its next part in this window.
+        const meanwhile = { asked: paths(), aborted: w.calls[0].signal.aborted };
+        w.calls[0].resolve(
+          arrives
+            ? answer(w, '<div data-hemx-slot="list"><p id="film">film</p></div>')
+            : new w.Response("other build", { headers: { "X-Hemx-Fingerprint": "1" } }),
+        );
+        await pause(150);
+        return {
+          meanwhile,
+          asked: paths(),
+          path: w.location.pathname,
+          film: d.querySelector("#film") !== null,
+        };
+      },
+      {
+        beforeRuntime: (w) => {
+          w.calls = hold(w);
+        },
+      },
+    );
+  }
+
+  // The page that arrives may hold the very same form: it asks for its own list.
+  // Two lists that waited go on one after the other, neither cancelling the other.
+  // A list whose request was given up for a link goes on once that link failed.
+  // A part that cannot be shown is told, and nobody is thrown off the page.
+  const grows = (id, action = "/list") =>
+    `<form id="${id}" action="${action}" data-hemx-boost data-hemx-history="replace" data-hemx-revealed><input type="hidden" name="page" value="2">more</form>`;
+  const film2 = '<a id="open" href="/film" data-hemx-boost>Film</a>';
+  const lists = (body, text = "list") =>
+    `<div data-hemx-slot="list">${film2}<p id="text">${text}</p>${body}</div>`;
+  const stale = (w) => new w.Response("other build", { headers: { "X-Hemx-Fingerprint": "1" } });
+  const asked = (w) => w.calls.map((candidate) => candidate.path + candidate.query);
+  const add = (d, html) => d.querySelector("#text").insertAdjacentHTML("afterend", html);
+  const cases = {
+    async "reveal-same-form"(w, d) {
+      d.querySelector("#open").click();
+      add(d, grows("more-2"));
+      await pause(150);
+      w.calls[0].resolve(answer(w, lists(grows("more-2", "/film/cast"), "film")));
+      await pause(250);
+      return { asked: asked(w), path: w.location.pathname };
+    },
+    async "reveal-two-waiting"(w, d) {
+      d.querySelector("#open").click();
+      add(d, grows("a", "/a") + grows("b", "/b"));
+      await pause(150);
+      w.calls[0].resolve(stale(w));
+      await waitFor(() => w.calls.length > 1, "the first list to go on");
+      await pause(100);
+      const first = { count: w.calls.length, aborted: w.calls[1].signal.aborted };
+      w.calls[1].resolve(answer(w, lists(grows("b", "/b"), "longer")));
+      await pause(250);
+      return {
+        first,
+        asked: asked(w),
+        aborted: w.calls.map((candidate) => candidate.signal.aborted),
+      };
+    },
+    async "reveal-given-up"(w, d) {
+      add(d, grows("more-2"));
+      await waitFor(() => w.calls.length === 1, "the list to go on");
+      d.querySelector("#open").click();
+      await waitFor(() => w.calls.length === 2, "the pressed link");
+      w.calls[0].resolve(stale(w)); // Its transport ends late.
+      await pause(50);
+      const meanwhile = asked(w);
+      w.calls[1].resolve(stale(w));
+      await pause(250);
+      return { meanwhile, asked: asked(w), path: w.location.pathname };
+    },
+    // The same where the trigger is a button in the form.
+    async "reveal-given-up-button"(w, d) {
+      const button = "<button data-hemx-revealed>more</button>";
+      add(
+        d,
+        grows("more-2")
+          .replace(" data-hemx-revealed", "")
+          .replace("more</form>", `${button}</form>`),
+      );
+      await waitFor(() => w.calls.length === 1, "the list to go on");
+      d.querySelector("#open").click();
+      await waitFor(() => w.calls.length === 2, "the pressed link");
+      w.calls[0].resolve(stale(w));
+      w.calls[1].resolve(stale(w));
+      await pause(250);
+      return asked(w);
+    },
+    // A place on the page is no other page: the list goes on.
+    async "reveal-place"(w, d) {
+      add(d, `${grows("more-2")}<a id="place" href="#text" data-hemx-boost>Top</a>`);
+      await waitFor(() => w.calls.length === 1, "the list to go on");
+      d.querySelector("#place").click();
+      await waitFor(() => w.location.hash === "#text", "the place");
+      return w.calls[0].signal.aborted;
+    },
+    // A Visit may be the list's own doing: it is not sent again for one.
+    async "reveal-visit"(w, d) {
+      add(d, grows("more-2"));
+      await waitFor(() => w.calls.length === 1, "the list to go on");
+      w.hemx.applyBatch(new w.Uint8Array(visit).buffer, d.querySelector("main"));
+      await waitFor(() => w.calls.length === 2, "the visited page");
+      w.calls[0].resolve(stale(w));
+      w.calls[1].resolve(stale(w));
+      await pause(250);
+      return asked(w);
+    },
+    async "reveal-hidden"(w, d) {
+      d.querySelector("#open").click();
+      add(d, grows("more-2"));
+      await pause(150);
+      w.dispatchEvent(new w.PageTransitionEvent("pagehide", { persisted: true }));
+      w.calls[0].resolve(stale(w)); // Its transport ends late.
+      await pause(250);
+      return { asked: asked(w), aborted: w.calls[0].signal.aborted };
+    },
+    async "reveal-fails"(w, d) {
+      let unloading = false;
+      w.addEventListener("beforeunload", () => {
+        unloading = true;
+      });
+      add(d, grows("more-2"));
+      await waitFor(() => w.calls.length === 1, "the list to go on");
+      w.calls[0].resolve(new w.Response("bad gateway", { status: 502 }));
+      await pause(200);
+      return {
+        unloading,
+        text: d.querySelector("#text").textContent,
+        asked: asked(w),
+        diagnostics: w.observed.diagnostics,
+      };
+    },
+    async "poll-waits"(w, d) {
+      add(d, grows("poll", "/poll").replace("data-hemx-revealed", 'data-hemx-every="60ms"'));
+      await waitFor(() => w.calls.length === 1, "the poll");
+      w.calls[0].resolve(answer(w, lists("", "polled")));
+      await waitFor(() => d.querySelector("#text").textContent === "polled", "its answer");
+      add(d, grows("poll", "/poll").replace("data-hemx-revealed", 'data-hemx-every="60ms"'));
+      d.querySelector("#open").click();
+      await pause(250); // Several polls would be due in this window.
+      const result = { asked: asked(w), aborted: w.calls.at(-1).signal.aborted };
+      w.calls.at(-1).resolve(answer(w, lists("", "film")));
+      await waitFor(() => d.querySelector("#text").textContent === "film", "the pressed page");
+      return result;
+    },
+  };
+  for (const [name, run] of Object.entries(cases)) {
+    await observe(name, root(lists("")), run, {
+      beforeRuntime: (w) => {
+        w.calls = hold(w);
+      },
+    });
+  }
+
+  // Another page sends for what it shows, also where the morph kept the element
+  // that had sent for the page before: a search typed on while its list grows.
+  const short = (q) =>
+    `<div data-hemx-slot="list"><a id="narrow" href="/search?q=ab" data-hemx-boost>ab</a><p id="q">${q}</p><form id="more-2" action="/list" data-hemx-boost data-hemx-history="replace" data-hemx-revealed><input type="hidden" name="q" value="${q}">more</form></div>`;
+  await observe(
+    "reveal-again",
+    root(short("a")),
+    async (w, d) => {
+      await waitFor(() => w.calls.length === 1, "the first list to go on");
+      const form = d.querySelector("#more-2");
+      d.querySelector("#narrow").click();
+      await waitFor(() => w.calls.length === 2, "the narrower search");
+      const superseded = w.calls[0].signal.aborted;
+      w.calls[0].resolve(answer(w, short("stale"))); // Its transport ends late.
+      w.calls[1].resolve(answer(w, short("ab")));
+      await waitFor(() => d.querySelector("#q").textContent === "ab", "its list");
+      await pause(150); // The new list would ask for its next part in this window.
+      return {
+        kept: d.querySelector("#more-2") === form,
+        superseded,
+        asked: w.calls.map((candidate) => candidate.path + candidate.query),
         diagnostics: w.observed.diagnostics,
       };
     },

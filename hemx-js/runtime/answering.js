@@ -15,10 +15,12 @@
  * Who asked for an answer: the form, trigger or link (`source`), the control
  * states its request submitted (`sent`), its request record, whether the answer
  * is a navigation to another page (absent when it is no navigation at all), and
- * whether the asking element has left the page meanwhile.
+ * whether the asking element has left the page meanwhile. `byItself` says that
+ * nobody did anything for it: its trigger came into view (`revealed`) or its poll was due.
  *
  * @typedef {{ source?: Element, sent?: Map<Element, ControlState> | null,
- *   request?: ActionRequest, navigation?: boolean, gone?: boolean }} Answer
+ *   request?: ActionRequest, navigation?: boolean, gone?: boolean, byItself?: boolean,
+ *   revealed?: Element | null }} Answer
  */
 
 /**
@@ -52,3 +54,6 @@ export const submitted = (control) => answering?.sent?.get(/** @type {Element} *
 
 /** Whether what is being replaced belongs to a page that is being left. */
 export const leavingPage = () => Boolean(answering?.navigation);
+
+/** Whether what is applied is the page shown going on by itself. */
+export const goingOn = () => answering?.navigation !== undefined && answering.byItself === true;

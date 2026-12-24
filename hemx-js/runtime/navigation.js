@@ -1,18 +1,19 @@
 // Partial navigation: fetch a page into its root, make its history entry, and
 // arrive as a loaded page does.
+import { goOnAfterAll } from "./by-itself.js";
 import { dom } from "./dom.js";
 import { httpError, nameOf, ReportedError, UnmatchedPage } from "./errors.js";
 import { emit, reportError, tellApplied } from "./events.js";
 import { formOwner } from "./form-data.js";
 import {
   followWindow,
-  leaveEntry,
+  makeEntry,
   markedState,
   pageOf,
   scrollWindow,
   standOnEntry,
 } from "./history.js";
-import { aborted, activeRequests } from "./lifetime.js";
+import { aborted, activeRequests, pageLifetime } from "./lifetime.js";
 import { beginPending } from "./pending.js";
 import { forgetRecovery } from "./recovery.js";
 import { rootOf, select } from "./resources.js";
@@ -40,15 +41,18 @@ import { applyResponse, discard, requireCurrentBuild } from "./responses.js";
  * @typedef {boolean | null} Landing
  */
 
-/** @typedef {{ controller: AbortController, mode: Mode, done: Promise<Landing> }} Navigation */
+/**
+ * @typedef {{ controller: AbortController, mode: Mode, asked: Answer | undefined,
+ *   done: Promise<Landing> }} Navigation
+ */
 
 /**
- * `another` is whether it brings another page than the one shown when it answers.
+ * `another` is whether the person leaves the page shown, when it answers, for it.
  *
  * @typedef {{ root: Element, url: URL, wish: Wish, signal: AbortSignal, another: boolean }} Visit
  */
 
-const UNSHOWABLE = "hemx refetch brought no page this root can show";
+const UNSHOWABLE = "hemx fetched no page this root can show";
 
 /**
  * One navigation per root: a later one (or a history refetch) supersedes an
@@ -66,6 +70,9 @@ const navigations = new WeakMap();
  */
 export let shown = { page: pageOf(location), root: null };
 
+/** How often the page was left for another, also for one the browser loads. */
+let pagesLeft = 0;
+
 /** @param {Element} root */
 export function supersedeNavigation(root) {
   navigations.get(root)?.controller.abort(aborted("hemx navigation superseded"));
@@ -76,11 +83,41 @@ export function supersedeNavigation(root) {
 export const pageOnItsWay = (root) => navigations.get(root);
 
 /**
- * Whether the root is on its way to a page somebody asked for.
+ * Whether the root is on its way to a page other than by a refetch.
  *
  * @param {Element} root
  */
 export const isNavigating = (root) => (navigations.get(root)?.mode ?? "refresh") !== "refresh";
+
+/**
+ * Resolves once the navigation on its way is over: to whether the page stayed.
+ *
+ * @param {Element} root
+ */
+export async function staysHere(root) {
+  const before = pagesLeft;
+  const lifetime = pageLifetime;
+  await navigations.get(root)?.done;
+  return pagesLeft === before && pageLifetime === lifetime;
+}
+
+/**
+ * Whether a person is on the way to another page: by a link, a form or Back, not
+ * by what the page or the server does.
+ *
+ * @param {Element} root
+ */
+export function isLeaving(root) {
+  const { mode, asked } = navigations.get(root) ?? {};
+  return mode === "traverse" || (asked !== undefined && !asked.byItself);
+}
+
+/**
+ * Whether the page on its way is only the one shown going on by itself.
+ *
+ * @param {Element} root
+ */
+export const isGoingOn = (root) => navigations.get(root)?.asked?.byItself === true;
 
 /**
  * Partial navigation fetches only this origin's HTTP(S) pages, whose answers
@@ -102,6 +139,7 @@ function navigationUrl(href) {
  * @param {Mode} mode
  */
 function loadNatively(url, mode) {
+  pagesLeft += 1;
   // The browser only scrolls to a place on the address it already shows.
   const isPlace =
     url.origin === location.origin && pageOf(url) === pageOf(location) && url.href.includes("#");
@@ -143,27 +181,6 @@ function focusArrival(root) {
 }
 
 /**
- * The entry is made for the page; its fragment follows natively afterwards.
- *
- * @param {string} page
- * @param {Element} root
- * @param {Mode} mode
- */
-function makeEntry(page, root, mode) {
-  if (mode === "push") {
-    // The entry being left must be able to return to this root as well, and
-    // to where its window stands now.
-    history.replaceState(markedState(history.state, root), "");
-    standOnEntry();
-    leaveEntry();
-    history.pushState(markedState(null, root), "", page);
-  } else if (mode === "replace") {
-    const state = markedState(history.state, root) ?? markedState(null, root);
-    history.replaceState(state, "", page);
-  }
-}
-
-/**
  * Another page arrives as a loaded page does: from its top, then at the place
  * its URL names or with the focus where it asks for it. The page already shown
  * stays as it stands.
@@ -199,6 +216,7 @@ function land(visit) {
   const page = new URL(url.href);
   page.hash = "";
   makeEntry(page.href, root, mode);
+  pagesLeft += visit.another ? 1 : 0;
   shown = { page: pageOf(url), root };
   if (mode === "push" || mode === "replace") {
     arrive(visit, page.href);
@@ -242,12 +260,21 @@ async function showPage(visit) {
   // redirect, fallback or history entry.
   signal.throwIfAborted();
   requireCurrentBuild(response, root);
-  if (mode === "refresh" && (!response.ok || response.redirected)) {
+  // Nobody asked for a refetch, or for a page that goes on by itself: a failure
+  // there is told and takes nobody's page. Only a redirect of the latter is the
+  // server's word that it goes on elsewhere, as when what a page polls for is done.
+  const isUnasked = mode === "refresh" || Boolean(asked?.byItself);
+  if (mode === "refresh" && response.redirected) {
     discard(response);
-    throw response.redirected ? new Error(UNSHOWABLE) : httpError(response.status);
+    throw new Error(UNSHOWABLE);
   }
-  // What is shown may have changed since this navigation started.
-  visit.another = mode !== "refresh" && pageOf(url) !== shown.page;
+  if (isUnasked && !response.ok && !response.redirected) {
+    discard(response);
+    throw httpError(response.status);
+  }
+  // What is shown may have changed since this navigation started. A page that
+  // goes on by itself, such as a list growing at its end, is left by nobody.
+  visit.another = mode !== "refresh" && !asked?.byItself && pageOf(url) !== shown.page;
   // applyResponse checks the signal again after reading the body.
   const answer = { ...asked, navigation: visit.another };
   const result = await applyResponse(response, root, { settle, signal, answer });
@@ -256,9 +283,10 @@ async function showPage(visit) {
     return true;
   }
   if (result === "navigating") {
+    pagesLeft += 1;
     return null;
   }
-  if (mode === "refresh") {
+  if (isUnasked) {
     throw new Error(UNSHOWABLE);
   }
   loadNatively(url, mode);
@@ -283,6 +311,9 @@ async function visitPage(root, href, wish, signal) {
     // Prefer the caller's own abort reason; WebKit rejects with AbortError.
     const error = signal.aborted ? signal.reason : rejection;
     if (nameOf(error) === "AbortError") {
+      if (wish.asked?.revealed && isLeaving(root)) {
+        goOnAfterAll(wish.asked.revealed, root);
+      }
       return null;
     }
     if (!(error instanceof ReportedError)) {
@@ -315,8 +346,9 @@ export function navigateUrl(href, root, wish) {
     follow();
   }
   activeRequests.add(controller);
+  const { mode, asked } = wish;
   /** @type {Navigation} */
-  const navigation = { controller, mode: wish.mode, done: Promise.resolve(null) };
+  const navigation = { controller, mode, asked, done: Promise.resolve(null) };
   navigations.set(root, navigation);
   navigation.done = visitPage(root, href, wish, signal).finally(() => {
     activeRequests.delete(controller);

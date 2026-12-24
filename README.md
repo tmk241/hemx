@@ -121,14 +121,24 @@ them, rebuild templates, server and runtime together.
 ```toml
 [dependencies]
 hemplate = "0.7.0"
-hemx = "0.11.2"
-hemx-axum = "0.11.2"
+hemx = "0.11.3"
+hemx-axum = "0.11.3"
 
 [build-dependencies]
-hemx-build = "0.11.2"
+hemx-build = "0.11.3"
 ```
 
 ## Changes in 0.11
+
+0.11.3 repairs lists that go on by themselves, a boosted GET form with
+`data-hemx-revealed` and `data-hemx-history="replace"`:
+
+- the window and the focus stay where they are instead of jumping to the top;
+- a link pressed just as the list goes on is followed, not cancelled;
+- other requests on the page, such as marking a row, go on;
+- after another search or page, the new list goes on as well when it reuses the
+  form's `id`;
+- a failed answer is reported and keeps the page, instead of loading the failure.
 
 0.11.2 keeps a page's stream when the end of the one before it arrives late: after
 a page was drawn again with the same `data-hemx-sse`, it could stay without one.

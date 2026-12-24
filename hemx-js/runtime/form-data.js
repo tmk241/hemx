@@ -201,6 +201,28 @@ export function handlesEvent(el, name) {
   return name === (el instanceof HTMLFormElement ? "submit" : "click");
 }
 
+/**
+ * @param {Element} el
+ * @param {string} eventName
+ */
+export function requestPolicy(el, eventName) {
+  const declared = dom.attr(el, "data-hemx-policy");
+  if (declared && ["latest", "queue", "drop", "parallel"].includes(declared)) {
+    return declared;
+  }
+  if (dom.has(el, "data-hemx-debounce") || eventName === "input") {
+    return "latest";
+  }
+  return el instanceof HTMLFormElement ? "drop" : "parallel";
+}
+
+/** @param {Element} el */
+export function isConfirmed(el) {
+  const question = dom.attr(el, "data-hemx-confirm");
+  // biome-ignore lint/suspicious/noAlert: data-hemx-confirm is the browser's own question.
+  return !question || window.confirm(question);
+}
+
 // HTML's interactive content: what a press activates by itself.
 const INTERACTIVE = [
   "a[href], area[href], audio[controls], button, details, embed, iframe, img[usemap]",

@@ -118,6 +118,34 @@ export async function observeArrivalCases({ observe, root, waitFor, pause }) {
     { beforeRuntime: (w) => serve(w, { "/frame": one, "/two": two }) },
   );
 
+  // A list that goes on by itself as its end comes near: nobody left the page,
+  // so the window stays where the person is reading and no field takes the focus.
+  const more = (next) =>
+    `<form id="more-${next}" action="/list" data-hemx-boost data-hemx-history="replace" data-hemx-revealed><input type="hidden" name="page" value="${next}"><p>more</p></form>`;
+  const list = (pages) => `<p id="text">${pages}</p>${tall(3000 * pages)}`;
+  const filter = '<input id="filter" autofocus>';
+  await observe(
+    "arrival-revealed",
+    root(content(list(1) + more(2))),
+    async (w, d) => {
+      const go = steps(w, d);
+      const entries = w.history.length;
+      await go(() => w.scrollTo(0, d.documentElement.scrollHeight), "/list", "2");
+      // A browser gives a new autofocus field the focus, and scrolls to it, only
+      // once it draws the page: before that this would prove nothing.
+      const top = await settled(w);
+      return {
+        stays: top > 2000,
+        focused: d.activeElement.localName,
+        marked: d.querySelector("#filter").hasAttribute("autofocus"),
+        search: w.location.search,
+        entries: w.history.length - entries,
+        diagnostics: w.observed.diagnostics,
+      };
+    },
+    { beforeRuntime: (w) => serve(w, { "/frame": list(1) + more(2), "/list": filter + list(2) }) },
+  );
+
   // A page that arrives by navigation gives the focus to its autofocus
   // element, as a loaded page does: not when its URL names a place, not when
   // it is reached again through history, and never away from the form whose
